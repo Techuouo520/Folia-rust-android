@@ -101,6 +101,9 @@ fun SpatialMap(
     onSceneReady: () -> Unit = {},
     onSceneLost: () -> Unit = {},
     onCollectionVisible: (Boolean) -> Unit = {},
+    savedCollectionKey: String? = null,
+    savedCollectionStyle: Int = initialStyle,
+    onCollectionStateChanged: (String?, Int) -> Unit = { _, _ -> },
     albumContent: @Composable (String) -> Unit,
     onAlbumVisible: (Boolean) -> Unit = {},
     collectionContent: @Composable (SpatialItem, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -109,6 +112,7 @@ fun SpatialMap(
     val sceneReady=rememberUpdatedState(onSceneReady)
     val sceneLost=rememberUpdatedState(onSceneLost)
     val collectionVisible=rememberUpdatedState(onCollectionVisible)
+    val collectionStateChanged=rememberUpdatedState(onCollectionStateChanged)
     var readySignalled by remember { mutableStateOf(false) }
     val context=LocalContext.current
     val hdrEnabled=FoliaApp.from(context).displaySettings.hdrEnabled
@@ -155,6 +159,17 @@ fun SpatialMap(
     }
     LaunchedEffect(expansionComplete,sceneActive) { controller.expandCollection(expansionComplete&&sceneActive) }
     LaunchedEffect(controller.entry!=null) { collectionVisible.value(controller.entry!=null) }
+    LaunchedEffect(controller.entry) {
+        controller.entry?.let { current ->
+            if(current.openRequested) collectionStateChanged.value(current.item.key,current.style)
+        }
+    }
+    LaunchedEffect(savedCollectionKey,savedCollectionStyle,items) {
+        val targetKey=savedCollectionKey ?: return@LaunchedEffect
+        if(controller.entry!=null) return@LaunchedEffect
+        val target=items.firstOrNull { it.key==targetKey && it.collection } ?: return@LaunchedEffect
+        controller.restoreCollection(target,savedCollectionStyle)
+    }
     DisposableEffect(Unit) { onDispose { collectionVisible.value(false) } }
     LaunchedEffect(items) { controller.updateItems(items) }
     LaunchedEffect(controller.failure) { if(controller.failure!=null) sceneReady.value() }
@@ -209,7 +224,7 @@ fun SpatialMap(
             val owner=controller.entry
             val p=owner?.progress ?: 0f
             underWorld.alpha=CollectionMorph.underAlpha(p)
-            if(owner!=null && p>0f) {
+            if(owner!=null && p>0f && owner.matchesViewport(size.width,size.height)) {
                 // Only one copy owns the selected card during the shot. The source layer stays
                 // clean for the moving card; exclusion applies solely to the parent presentation.
                 clipPath(owner.outline,ClipOp.Difference) {drawLayer(underWorld)}
@@ -278,7 +293,9 @@ fun SpatialMap(
         controller.dust?.let { SpatialDustLayer(it,controller.contextPhase==3) }
         controller.retainedEntry?.let { entry ->
             key(entry.item.key,entry.style) {
-                CollectionReveal(entry,controller.entry!=null,dark,parentWorld,onClosed=controller::finishEntry,content=collectionContent)
+                CollectionReveal(entry,controller.entry!=null,dark,parentWorld,onClosed={ closed ->
+                    if(controller.finishEntry(closed)) collectionStateChanged.value(null,closed.style)
+                },content=collectionContent)
             }
         }
         // Keep this receiver mounted across the end of the flight so a held drag keeps its owner.
@@ -585,17 +602,27 @@ private class MapController(context: Context,source: (String)->ByteArray?,initia
         actions().preload(item)
         // Queue the bookmark before any playback/catalogue changes under the child scene.
         SpatialNative.dailySpatialCommand(state,31,0,0f,0f)
-        entry=CollectionEntry(item,bounds,if(rhineScene) 1 else 2,collectionCorners(frame,cell,density,bounds))
+        entry=CollectionEntry(item,bounds,if(rhineScene) 1 else 2,collectionCorners(frame,cell,density,bounds),width,height)
         retainedEntry=entry
         lastTap=0;resetClock=true
     }
-    fun finishEntry(owner: CollectionEntry) {
-        if(entry!==owner || owner.openRequested) return
+    fun restoreCollection(item: SpatialItem,style: Int) {
+        if(entry!=null) return
+        actions().preload(item)
+        val fallback=androidx.compose.ui.geometry.Rect(0f,0f,1f,1f)
+        val corners=listOf(fallback.topLeft,fallback.topRight,fallback.bottomRight,fallback.bottomLeft)
+        entry=CollectionEntry(item,fallback,style,corners,0,0,initialProgress=1f).apply { parentRestored=true }
+        retainedEntry=entry
+        lastTap=0;resetClock=true
+    }
+    fun finishEntry(owner: CollectionEntry): Boolean {
+        if(entry!==owner || owner.openRequested) return false
         resumeReturningMap()
         entry=null
         deferredItems?.let { deferredItems=null;updateItems(it) }
         resetClock=true
         wake()
+        return true
     }
     private fun song(cell: Int): Int {
         for(i in 0 until frame[16].toInt().coerceIn(0,DailySpatialProtocol.SLOTS)) {

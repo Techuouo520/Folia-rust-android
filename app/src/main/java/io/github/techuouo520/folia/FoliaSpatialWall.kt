@@ -18,7 +18,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: Shell,
-    onOpen: (WallItem)->Unit,onPlayTracks: (List<LibraryTrack>, Int)->Unit,onToggle: ()->Unit,action: (() -> Unit)->Unit,bottomInset: Dp = 0.dp,onFramePresented: () -> Unit = {},onCollectionVisible: (Boolean) -> Unit = {}) {
+    onOpen: (WallItem)->Unit,onPlayTracks: (List<LibraryTrack>, Int)->Unit,onToggle: ()->Unit,action: (() -> Unit)->Unit,bottomInset: Dp = 0.dp,onFramePresented: () -> Unit = {},onCollectionVisible: (Boolean) -> Unit = {},
+    savedCollectionKey: String? = null,savedCollectionStyle: Int = 2,onCollectionStateChanged: (String?, Int) -> Unit = { _, _ -> }) {
     val context=LocalContext.current
     val store=remember { context.getSharedPreferences("spatial-map",0) }
     var hidden by remember { mutableStateOf(store.getStringSet("hidden",emptySet())!!.toSet()) }
@@ -79,6 +80,9 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
         items=remember(visible) { visible.map { SpatialItem(it.key,it.title,it.subtitle,SpatialCoverSource.key(it.path,it.url),it.path,it.kind !in setOf("song","explore-song","fm")) } },
         dark=LocalFoliaDark.current,playingKey=playingKey,playing=shell.playback.state==TransportState.PLAYING,
         onCollectionVisible=onCollectionVisible,
+        savedCollectionKey=savedCollectionKey,
+        savedCollectionStyle=savedCollectionStyle,
+        onCollectionStateChanged=onCollectionStateChanged,
         onPreload={ item -> lookup.value[item.key]?.let {collections.request(it.key,it.title,it.url)} },
         collectionContent={ item, style, interactive, active, expanded ->
             CollectionDetail(bridge,collections,item,style,interactive,active,expanded,shell,bottomInset,lookup.value[item.key]?.url.orEmpty(),

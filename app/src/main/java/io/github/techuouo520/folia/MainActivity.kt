@@ -167,9 +167,9 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
             }
         }
     }
-    var route by remember { mutableStateOf("home") }
+    var route by rememberSaveable { mutableStateOf("home") }
     val dockLeft = rememberSaveable { mutableStateOf(false) }
-    var playerExpanded by remember {mutableStateOf(!fullscreenMusicBarEnabled)}
+    var playerExpanded by rememberSaveable { mutableStateOf(!fullscreenMusicBarEnabled) }
     val commandScope=rememberCoroutineScope()
     val commandLock=remember {Mutex()}
     var message by remember { mutableStateOf<String?>(null) }

@@ -24,11 +24,18 @@ import kotlin.math.*
 
 internal val LocalCollectionEntry = staticCompositionLocalOf<CollectionEntry?> { null }
 
-internal class CollectionEntry(val item: SpatialItem, val bounds: Rect,
-    val style: Int, val corners: List<Offset>) {
+internal class CollectionEntry(
+    val item: SpatialItem,
+    val bounds: Rect,
+    val style: Int,
+    val corners: List<Offset>,
+    val viewportWidth: Int = 0,
+    val viewportHeight: Int = 0,
+    initialProgress: Float = 0f,
+) {
     // A new visit is a new intent even when all geometry and the cached world are identical.
     var openRequested by mutableStateOf(true)
-    var progress by mutableFloatStateOf(0f)
+    var progress by mutableFloatStateOf(initialProgress)
     var parentRestored = false
     val screenToPage = android.graphics.Matrix()
     var visibleWidth = 0f
@@ -40,6 +47,9 @@ internal class CollectionEntry(val item: SpatialItem, val bounds: Rect,
         corners.drop(1).forEach {lineTo(it.x,it.y)}
         close()
     }
+    fun matchesViewport(w: Float, h: Float): Boolean =
+        viewportWidth > 0 && viewportHeight > 0 &&
+            abs(w - viewportWidth) <= 2f && abs(h - viewportHeight) <= 2f
 }
 
 /** Read the same published camera/pose as the GL frame, in viewport pixels. */
@@ -103,7 +113,9 @@ internal fun collectionCorners(frame: FloatArray, cell: Int, density: Float, bou
 @Composable
 internal fun CollectionReveal(entry: CollectionEntry, active: Boolean, dark: Boolean, parentWorld: GraphicsLayer, onClosed: (CollectionEntry)->Unit,
     content: @Composable (SpatialItem,Int,Boolean,Boolean,Boolean)->Unit) {
-    val motion=remember(entry.item.key,entry.style) { CollectionMotion(if(entry.style==1) 16.0 else 18.0) }
+    val motion=remember(entry.item.key,entry.style) {
+        CollectionMotion(if(entry.style==1) 16.0 else 18.0, initialPosition=entry.progress.toDouble())
+    }
     val closed=rememberUpdatedState(onClosed)
     val interactive by remember(entry,active) { derivedStateOf { active && entry.openRequested } }
     val expanded by remember(entry,active) { derivedStateOf { active && entry.openRequested && entry.progress==1f } }
@@ -147,13 +159,26 @@ internal fun CollectionReveal(entry: CollectionEntry, active: Boolean, dark: Boo
             // Parent records only the original native scene and its card labels, never this
             // transition. Both image layers and geometry consume the same reversible progress.
             val p=entry.progress.coerceIn(0f,1f)
-            if (active && p == 1f && !parentWorld.isReleased) {
+            if (active && p == 1f) {
                 drawRect(ground)
                 drawContent()
                 return@drawWithContent
             }
             world.record {this@drawWithContent.drawContent()}
-            if(!active || p<=0f || parentWorld.isReleased) return@drawWithContent
+            if(!active || p<=0f) return@drawWithContent
+            // Fall back to a centered scale/fade when the viewport rotated or recreated after open.
+            if(!entry.matchesViewport(size.width,size.height) || parentWorld.isReleased) {
+                val s=0.88f+0.12f*p
+                world.alpha=p
+                withTransform({
+                    translate(size.width*(1f-s)*0.5f,size.height*(1f-s)*0.5f)
+                    scale(s,s,Offset.Zero)
+                }) {
+                    drawRect(ground)
+                    drawLayer(world)
+                }
+                return@drawWithContent
+            }
             CollectionMorph.frame(size.width,size.height,entry.faceWidth,entry.faceHeight,
                 (if(entry.style==1) 1.dp else 6.dp).toPx(),p,geometry)
             val w=geometry[CollectionMorph.CLIP_WIDTH];val h=geometry[CollectionMorph.CLIP_HEIGHT]

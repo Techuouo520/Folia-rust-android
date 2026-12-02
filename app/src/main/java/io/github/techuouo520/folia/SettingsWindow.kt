@@ -44,51 +44,75 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     val engine=app.audioEffects
     val settings=engine.settings
     val prefs=settings.value
+    var section by remember {mutableStateOf("sound")}
+    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观")}
     var menu by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(interactive) {if(!interactive) menu=null}
     BackHandler(menu!=null){menu=null}
-    WindowGroup("声音",dark) {
-        SettingsToggle("低频增压","仅作用于内置扬声器",prefs.enabled,dark) {
-            settings.update(settings.value.copy(enabled=it))
-        }
-        SettingsToggle("智能强度","随系统音量自动调整",prefs.smart,dark) {
-            settings.update(settings.value.copy(smart=it))
-        }
-        SettingsAdjustment(
-            title="增强强度",display=if(prefs.smart) "自动" else String.format(Locale.ROOT,"%.1f",prefs.strength),
-            value=prefs.strength/30f,range=30f,enabled=!prefs.smart,dark=dark,
-            start="0",end="30",
-        ) {settings.update(settings.value.copy(strength=it*30f))}
-
-    }
     var quality by remember {mutableStateOf(bridge.audioQuality())}
     val qualities=remember {listOf("standard" to "标准","high" to "高品质","ultra" to "超高品质","lossless" to "无损","hires" to "Hi-Res")}
-    WindowGroup("播放",dark) {
-        SettingsDropdown("在线播放音质",quality,qualities,dark,menu=="quality"&&interactive,
-            onOpen={menu="quality"},onDismiss={menu=null}) {id->
-            if(id!=quality) {bridge.setAudioQuality(id);quality=id}
-            menu=null
-        }
-    }
     var language by remember {mutableStateOf(bridge.languagePreference())}
     val languages=remember {listOf("system" to "跟随系统","zh-CN" to "简体中文","zh-TW" to "繁體中文","en" to "English","in" to "Bahasa Indonesia","vi" to "Tiếng Việt")}
-    WindowGroup("外观",dark) {
-        SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
-        SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
-        AppearanceChoices(app.displaySettings)
-        SettingsDropdown("界面语言",language,languages,dark,menu=="language"&&interactive,
-            onOpen={menu="language"},onDismiss={menu=null}) {id->
-            if(id!=language) {bridge.setLanguagePreference(id);language=id;engine.appearanceChanged()}
-            menu=null
+    val ink=sceneInk(dark)
+    val accent=MaterialTheme.colorScheme.primary
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(12.dp),verticalAlignment=Alignment.Top) {
+        Column(Modifier.width(72.dp),verticalArrangement=Arrangement.spacedBy(6.dp)) {
+            sections.forEach {(id,label)->
+                val active=section==id
+                val source=remember(id) {MutableInteractionSource()}
+                Box(Modifier.fillMaxWidth().height(44.dp)
+                    .background(if(active) accent.copy(alpha=.13f) else Color.Transparent,RoundedCornerShape(14.dp))
+                    .semantics {selected=active;contentDescription=label}
+                    .clickable(interactionSource=source,indication=null,role=Role.Tab) {
+                        if(section!=id) {section=id;menu=null}
+                    },contentAlignment=Alignment.Center) {
+                    WindowText(label,if(active) accent else ink.copy(alpha=.62f),14,
+                        if(active) FontWeight.SemiBold else FontWeight.Medium,lineHeight=20)
+                }
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            when(section) {
+                "sound" -> WindowGroup(null,dark) {
+                    SettingsToggle("低频增压","仅作用于内置扬声器",prefs.enabled,dark) {
+                        settings.update(settings.value.copy(enabled=it))
+                    }
+                    SettingsToggle("智能强度","随系统音量自动调整",prefs.smart,dark) {
+                        settings.update(settings.value.copy(smart=it))
+                    }
+                    SettingsAdjustment(
+                        title="增强强度",display=if(prefs.smart) "自动" else String.format(Locale.ROOT,"%.1f",prefs.strength),
+                        value=prefs.strength/30f,range=30f,enabled=!prefs.smart,dark=dark,
+                        start="0",end="30",
+                    ) {settings.update(settings.value.copy(strength=it*30f))}
+                }
+                "playback" -> WindowGroup(null,dark) {
+                    SettingsDropdown("在线播放音质",quality,qualities,dark,menu=="quality"&&interactive,
+                        onOpen={menu="quality"},onDismiss={menu=null}) {id->
+                        if(id!=quality) {bridge.setAudioQuality(id);quality=id}
+                        menu=null
+                    }
+                }
+                else -> WindowGroup(null,dark) {
+                    SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
+                    SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
+                    AppearanceChoices(app.displaySettings)
+                    SettingsDropdown("界面语言",language,languages,dark,menu=="language"&&interactive,
+                        onOpen={menu="language"},onDismiss={menu=null}) {id->
+                        if(id!=language) {bridge.setLanguagePreference(id);language=id;engine.appearanceChanged()}
+                        menu=null
+                    }
+                }
+            }
         }
     }
 }
 
 @Composable
-internal fun WindowGroup(title: String,dark: Boolean,content: @Composable ColumnScope.()->Unit) {
+internal fun WindowGroup(title: String?,dark: Boolean,content: @Composable ColumnScope.()->Unit) {
     val ink=sceneInk(dark)
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(9.dp)) {
-        BasicText(title,Modifier.padding(start=3.dp),style=TextStyle(
+        if(!title.isNullOrEmpty()) BasicText(title,Modifier.padding(start=3.dp),style=TextStyle(
             color=ink.copy(alpha=.58f),fontSize=12.sp,lineHeight=18.sp,fontWeight=FontWeight.SemiBold,letterSpacing=1.sp))
         Column(Modifier.fillMaxWidth()
             .background(MaterialTheme.colorScheme.onSurface.copy(alpha=.045f),RoundedCornerShape(20.dp))

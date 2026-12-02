@@ -25,8 +25,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -123,6 +125,8 @@ internal fun HomePage(
     val playerInset = playerFootprint + bottomSafe
     val density = androidx.compose.ui.platform.LocalDensity.current
     var controlsInset by remember { mutableStateOf(0.dp) }
+    var savedCollectionKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var savedCollectionStyle by rememberSaveable { mutableIntStateOf(2) }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -148,7 +152,16 @@ internal fun HomePage(
                                     else -> Unit // Collections stay inside the spatial scene.
                                 }
                             }
-                            FoliaSpatialWall(bridge, items, shell, { openTile.value(it) }, onPlay, onToggle, action, playerInset + controlsInset, frost::sourceFramePresented)
+                            FoliaSpatialWall(
+                                bridge, items, shell, { openTile.value(it) }, onPlay, onToggle, action,
+                                playerInset + controlsInset, frost::sourceFramePresented,
+                                savedCollectionKey = savedCollectionKey,
+                                savedCollectionStyle = savedCollectionStyle,
+                                onCollectionStateChanged = { key, style ->
+                                    savedCollectionKey = key
+                                    savedCollectionStyle = style
+                                },
+                            )
                         }
                         if (LocalCornerNavigation.current?.insideAlbum != true) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(bottom = playerInset).avoidPlayer().onSizeChanged { controlsInset = with(density) { it.height.toDp() } }) {
                             if (tab == "local") LocalTools(bridge, shell, action)

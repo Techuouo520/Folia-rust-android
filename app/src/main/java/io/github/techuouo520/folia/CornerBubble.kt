@@ -80,7 +80,7 @@ internal fun CornerBubble(
         val width=constraints.maxWidth-pad*2
         val viewport=constraints.maxHeight-pad*2
         val body=if(active) subcompose("body") {
-            if (title == null) content() else PinnedBubbleContents(title,dark,motion,frame,scroll,content)
+            if (title == null) content() else PinnedBubbleContents(title,right,dark,motion,frame,scroll,content)
         }.single().measure(Constraints(minWidth=width,maxWidth=width,maxHeight=viewport)) else null
         if(motion.bounds(width/density,body?.height?.div(density),right,liveHeight)) onGeometryChanged()
         val r=motion.rect();val radius=motion.radius()
@@ -199,17 +199,18 @@ private fun Modifier.cornerAction(label: String,enabled: Boolean,onPressed: (Boo
 
 /** Header and scroll viewport are separate layout children, both inside the moving outline. */
 @Composable
-private fun PinnedBubbleContents(title: String,dark: Boolean,motion: CornerMotion,frame: State<Int>,
+private fun PinnedBubbleContents(title: String,right: Boolean,dark: Boolean,motion: CornerMotion,frame: State<Int>,
     scroll: androidx.compose.foundation.ScrollState,content: @Composable ()->Unit) {
     SubcomposeLayout {constraints->
         val w=constraints.maxWidth
         val maxHeight=min(constraints.maxHeight,560.dp.roundToPx())
         val inset=20.dp.roundToPx()
-        val top=(CORNER_BUTTON_DIAMETER+12).dp.roundToPx()
+        val top=18.dp.roundToPx()
         val header=subcompose("header") {
             WindowText(title,sceneInk(dark),28,FontWeight.SemiBold,lineHeight=36,modifier=Modifier.semantics {heading()})
         }.single().measure(Constraints(maxWidth=(w-inset*2).coerceAtLeast(0),maxHeight=(maxHeight-top).coerceAtLeast(0)))
-        val contentTop=(top+header.height+16.dp.roundToPx()).coerceAtMost(maxHeight)
+        val headerX=if(right) (w-inset-header.width).coerceAtLeast(inset) else inset
+        val contentTop=(top+header.height+10.dp.roundToPx()).coerceAtMost(maxHeight)
         val body=subcompose("scroll") {
             Box(Modifier.verticalScroll(scroll)) {
                 BubbleRows(motion,frame,{scroll.value},contentTop/density,content)
@@ -217,9 +218,9 @@ private fun PinnedBubbleContents(title: String,dark: Boolean,motion: CornerMotio
         }.single().measure(Constraints(minWidth=w,maxWidth=w,maxHeight=(maxHeight-contentTop).coerceAtLeast(0)))
         layout(w,contentTop+body.height) {
             body.place(0,contentTop)
-            header.placeWithLayer(inset,top) {
+            header.placeWithLayer(headerX,top) {
                 frame.value
-                val f=motion.content((inset+header.width*.5f)/density,(top+header.height*.5f)/density)
+                val f=motion.content((headerX+header.width*.5f)/density,(top+header.height*.5f)/density)
                 translationX=f.x*density;translationY=f.y*density
                 scaleX=f.scale;scaleY=f.scale;alpha=f.alpha
             }
