@@ -35,6 +35,10 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.Image
 import io.github.techuouo520.folia.R
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -157,7 +161,7 @@ fun SpatialMap(
     val accent=MaterialTheme.colorScheme.primary.toArgb()
     LaunchedEffect(dark,accent) { controller.renderer.setPalette(dark,accent) }
     LaunchedEffect(playingKey,playing) { controller.setPlayback(playingKey,playing) }
-    val captionMeasurer=rememberTextMeasurer(cacheSize=64)
+    val captionMeasurer=rememberTextMeasurer(cacheSize=256)
     val captionCache=remember { CaptionCache() }
     DisposableEffect(captionCache) { onDispose { captionCache.close() } }
     val shownItems=if(controller.entry!=null) controller.items else items
@@ -166,7 +170,7 @@ fun SpatialMap(
         controller.paintCapture={ bitmap,crop,snapshot ->
             CanvasDrawScope().draw(displayDensity,LayoutDirection.Ltr,androidx.compose.ui.graphics.Canvas(bitmap.asImageBitmap()),Size(controller.width.toFloat(),controller.height.toFloat())) {
                 withTransform({translate(-crop.left.toFloat(),-crop.top.toFloat())}) {
-                    drawCardLabels(snapshot,shownItems,dark,captionMeasurer,displayDensity.density,captionCache,true)
+                    drawCardLabels(snapshot,shownItems,dark,displayDensity.density,captionCache,true)
                 }
             }
         }
@@ -380,7 +384,8 @@ private class MapController(context: Context,source: (String)->ByteArray?,initia
             if(values==null) { dirty=false;if(ready) wake();return }
             // Publish only completed GL data. Each consumer observes its own state clock.
             val worldChanged = frame[A+124]!=values[A+124] || frame[A+4]!=values[A+4] ||
-                frame[A+27]!=values[A+27] || frame[A+23]!=values[A+23] || frame[16]!=values[16] || frame[24]!=values[24] || frame[RH]!=values[RH]
+                frame[A+27]!=values[A+27] || frame[A+23]!=values[A+23] || frame[16]!=values[16] ||
+                frame[23]!=values[23] || frame[24]!=values[24] || (frame[15]<.1f)!=(values[15]<.1f) || frame[RH]!=values[RH]
             val menuChanged = menuChanged(frame,values)
             values.copyInto(frame)
             val camera = albumCamera
@@ -818,7 +823,7 @@ private fun MapCaptions(controller: MapController,items: List<SpatialItem>,dark:
     }) {
         controller.backgroundVersion.intValue
         captionCache.revision
-        drawCardLabels(frame,items,dark,measurer,density,captionCache,backgroundOnly=true)
+        drawCardLabels(frame,items,dark,density,captionCache,backgroundOnly=true)
     }
     Canvas(Modifier.fillMaxSize().pointerInteropFilter { e ->
         when(e.actionMasked) {
@@ -832,7 +837,7 @@ private fun MapCaptions(controller: MapController,items: List<SpatialItem>,dark:
         val rhine=frame[RH]>.5f
         controller.drawVersion.intValue
         captionCache.revision
-        drawCardLabels(frame,items,dark,measurer,density,captionCache,onlyOwner=true)
+        drawCardLabels(frame,items,dark,density,captionCache,onlyOwner=true)
         if(rhine) repeat(3) { i ->
             val o=RH+25+i*12;val item=items.getOrNull(frame[o+1].toInt()) ?: return@repeat
             if(frame[o+6]<.005f) return@repeat
@@ -855,7 +860,7 @@ private fun MapCaptions(controller: MapController,items: List<SpatialItem>,dark:
     }
 }
 
-private fun DrawScope.drawCardLabels(frame: FloatArray,items: List<SpatialItem>,dark: Boolean,measurer: TextMeasurer,density: Float,cache: CaptionCache,onlyOwner: Boolean=false,backgroundOnly: Boolean=false) {
+private fun DrawScope.drawCardLabels(frame: FloatArray,items: List<SpatialItem>,dark: Boolean,density: Float,cache: CaptionCache,onlyOwner: Boolean=false,backgroundOnly: Boolean=false) {
     val rhine=frame[RH]>.5f
     if(backgroundOnly&&rhine) return
     val count=frame[16].toInt().coerceIn(0,DailySpatialProtocol.SLOTS)
@@ -864,56 +869,49 @@ private fun DrawScope.drawCardLabels(frame: FloatArray,items: List<SpatialItem>,
     val start=if(onlyOwner) slot else 0
     val end=if(onlyOwner) slot+1 else count
     val started=System.nanoTime();var built=0;var pending=false
+    val moving=frame[24]>.5f
+    val maxBuilt=if(moving) 2 else 16
+    val budgetNanos=if(moving) 800_000L else 4_000_000L
         for(n in start until end) {
             val o=32+n*16;val item=items.getOrNull(frame[o].toInt()) ?: continue
             val owner=frame[A+27]>.5f && n==frame[A+23].toInt()
             if((rhine||onlyOwner)&&!owner || backgroundOnly&&owner) continue
             val w=frame[o+12]*density;val h=frame[o+13]*density
-            if(w<12*density||h<12*density) continue
+            if(w<8*density||h<8*density) continue
+            val x=frame[o+10]*density;val y=frame[o+11]*density
+            if(!owner && (x+w<0f || x>size.width || y+h<0f || y>size.height)) continue
             val alpha=(frame[o+6]*frame[o+9]*(if(backgroundOnly) 1f else frame[15])).coerceIn(0f,1f)
             if(alpha<.005f) continue
-            val ink=if(dark||(!rhine&&frame[o+15]>.5f)) Color.White else Color.Black
-            // Shape in the native face-space panel, then apply one uniform projection scale.
-            // Never reflow against the animated projected height of a lifted Rhine sleeve.
-            // Cache native card-space typography, never the camera-dependent projected size.
+            val overArt=!rhine&&frame[o+15]>.5f
+            val ink=if(dark||overArt) Color.White else Color.Black
+            // Use native card-space dimensions from Rust so panning/zooming never invalidate cached bitmaps.
             val metrics=DailySpatialProtocol.MAP_CAPTIONS+n*16
-            val layoutW=(if(rhine) frame[RH+15] else frame[metrics])*density
-            val layoutH=(if(rhine) frame[RH+16] else frame[metrics+1])*density
-            val bucketScale=if(rhine) 1f else frame[metrics+2].coerceAtLeast(.1f)
-            val textWidth=(layoutW/(4*density)).toInt().coerceAtLeast(1)*(4*density).toInt().coerceAtLeast(1)
-            val textHeight=(layoutH/(4*density)).toInt().coerceAtLeast(1)*(4*density).toInt().coerceAtLeast(1)
+            val layoutW=(if(rhine) frame[RH+15] else frame[metrics]).coerceAtLeast(16f)*density
+            val layoutH=(if(rhine) frame[RH+16] else frame[metrics+1]).coerceAtLeast(16f)*density
+            val fitRatio=(256f/maxOf(layoutW,layoutH,1f)).coerceAtMost(1f)
+            val textWidth=kotlin.math.round(layoutW*fitRatio).toInt().coerceAtLeast(1)
+            val textHeight=kotlin.math.round(layoutH*fitRatio).toInt().coerceAtLeast(1)
             val cell=frame[o+7].toInt()
-            var caption=cache.entries.get(cell)
-            if(caption==null || caption.item!=item || caption.width!=textWidth || caption.height!=textHeight || caption.scale!=bucketScale) {
-                // Populate newly visible captions during gestures too, within the same frame budget.
-                if(owner || (built<4 && (built==0 || System.nanoTime()-started<2_000_000L))) {
-            val titleSize=15.5f*bucketScale
-            val artistSize=12.5f*bucketScale
-            val gap=4*density*bucketScale
-            val titleProbe=measurer.measure(item.name,TextStyle(fontSize=titleSize.sp),softWrap=false)
-            val artistProbe=measurer.measure(item.singer,TextStyle(fontSize=artistSize.sp),softWrap=false)
-            val titleLine=titleProbe.size.height.coerceAtLeast(1).toFloat()
-            val artistLine=artistProbe.size.height.coerceAtLeast(1).toFloat()
-            val artistLines=if(textHeight>=3*titleLine+2*artistLine+gap) 2 else 1
-            val titleLines=((textHeight-gap-artistLine*artistLines)/titleLine).toInt().coerceIn(1,8)
-            val widthFit=minOf(1f,textWidth*titleLines/maxOf(textWidth.toFloat(),titleProbe.size.width.toFloat()),textWidth*artistLines/maxOf(textWidth.toFloat(),artistProbe.size.width.toFloat()))
-            val fit=minOf(widthFit.coerceAtLeast(.62f),1f,textHeight/maxOf(1f,titleLine*titleLines+artistLine*artistLines+gap))
-            val title=measurer.measure(item.name,TextStyle(fontSize=(titleSize*fit).sp,fontWeight=FontWeight.Medium),maxLines=titleLines,overflow=TextOverflow.Ellipsis,constraints=Constraints(maxWidth=textWidth))
-            val artist=measurer.measure(item.singer,TextStyle(fontSize=(artistSize*fit).sp),maxLines=artistLines,overflow=TextOverflow.Ellipsis,constraints=Constraints(maxWidth=textWidth))
-                    caption=CaptionLayout(item,textWidth,textHeight,bucketScale,title,artist,title.size.height+gap*fit)
+            val cached=cache.entries.get(cell)?.takeIf { it.item==item }
+            var caption=cached
+            val stale=caption==null || caption.width!=textWidth || caption.height!=textHeight || caption.overArt!=overArt || caption.dark!=dark
+            if(stale) {
+                if(owner || (built<maxBuilt && (built==0 || System.nanoTime()-started<budgetNanos))) {
+                    caption=cache.render(item,layoutW,layoutH,textWidth,textHeight,density,overArt,dark,ink)
                     cache.entries.put(cell,caption);built++
                 } else pending=true
             }
             val shaped=caption ?: continue
-            val x=frame[o+10]*density;val y=frame[o+11]*density
-            val scale=(frame[o+14]/bucketScale).coerceAtLeast(.001f)
-            withTransform({
-                translate(x,y);scale(scale,scale,Offset.Zero)
-            }) {
-                clipRect(0f,0f,minOf(shaped.width.toFloat(),w/scale),minOf(shaped.height.toFloat(),h/scale)) {
-                    drawText(shaped.title,color=ink.copy(alpha=alpha));drawText(shaped.artist,color=ink.copy(alpha=alpha*.78f),topLeft=Offset(0f,shaped.artistTop))
-                }
-            }
+            val scale=if(rhine) frame[o+14]*(layoutW/shaped.width.toFloat()) else minOf(w/shaped.width.toFloat(),h/shaped.height.toFloat()).coerceIn(.1f,8f)
+            val dstW=kotlin.math.round(shaped.width*scale).toInt().coerceAtLeast(1)
+            val dstH=kotlin.math.round(shaped.height*scale).toInt().coerceAtLeast(1)
+            drawImage(
+                image=shaped.image,
+                dstOffset=IntOffset(kotlin.math.round(x).toInt(),kotlin.math.round(y).toInt()),
+                dstSize=IntSize(dstW,dstH),
+                alpha=alpha,
+                filterQuality=FilterQuality.Low,
+            )
         }
     if(pending&&!onlyOwner) cache.requestFrame()
 }
@@ -939,16 +937,67 @@ private fun DislikeGlyph(color: Color) {
     }
 }
 
-private data class CaptionLayout(val item: SpatialItem,val width: Int,val height: Int,val scale: Float,val title: androidx.compose.ui.text.TextLayoutResult,
-    val artist: androidx.compose.ui.text.TextLayoutResult,val artistTop: Float)
+private class CaptionLayout(val item: SpatialItem,val width: Int,val height: Int,val overArt: Boolean,val dark: Boolean,
+    val bitmap: android.graphics.Bitmap,val image: ImageBitmap)
 
-/** Bounded shaping work; a single next-frame invalidation drains pending labels and then stops. */
+/** Byte-bounded rasterized label cache so scrolling draws GPU textured quads instead of thrashing Skia's glyph atlas. */
 private class CaptionCache : AutoCloseable {
-    val entries=android.util.LruCache<Int,CaptionLayout>(512)
+    val entries=object: android.util.LruCache<Int,CaptionLayout>(24 * 1024 * 1024) {
+        override fun sizeOf(key: Int, value: CaptionLayout): Int = value.bitmap.allocationByteCount.coerceAtLeast(1)
+    }
+    private val titlePaint=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {
+        typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
+    }
+    private val artistPaint=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG)
     var revision by mutableIntStateOf(0)
     private var posted=false
     private var closed=false
     private val callback=android.view.Choreographer.FrameCallback { posted=false;if(!closed) revision++ }
+
+    fun render(item: SpatialItem,layoutW: Float,layoutH: Float,width: Int,height: Int,density: Float,overArt: Boolean,dark: Boolean,ink: Color): CaptionLayout {
+        val ratio=minOf(width/layoutW.coerceAtLeast(1f),height/layoutH.coerceAtLeast(1f)).coerceIn(.25f,1f)
+        val effDensity=density*ratio
+        val baseTitlePx=15.5f*effDensity
+        val baseArtistPx=12.5f*effDensity
+        val gap=4f*effDensity
+        titlePaint.textSize=baseTitlePx
+        artistPaint.textSize=baseArtistPx
+        val titleProbeW=if(item.name.isEmpty()) 0f else titlePaint.measureText(item.name)
+        val artistProbeW=if(item.singer.isEmpty()) 0f else artistPaint.measureText(item.singer)
+        val titleLine=(baseTitlePx*1.25f).coerceAtLeast(1f)
+        val artistLine=(baseArtistPx*1.25f).coerceAtLeast(1f)
+        val artistLines=if(height>=3*titleLine+2*artistLine+gap) 2 else 1
+        val titleLines=((height-gap-artistLine*artistLines)/titleLine).toInt().coerceIn(1,6)
+        val usedTitleLines=if(titleProbeW<=width*.92f) 1 else titleLines
+        val usedArtistLines=if(artistProbeW<=width*.92f) 1 else artistLines
+        val maxFit=if(overArt) 1.15f else 1.55f
+        val wFit=minOf(
+            width*.90f*usedTitleLines/maxOf(1f,titleProbeW),
+            width*.90f*usedArtistLines/maxOf(1f,artistProbeW),
+        )
+        val hFit=(height*.84f)/maxOf(1f,titleLine*usedTitleLines+artistLine*usedArtistLines+gap)
+        val fit=minOf(wFit,hFit,maxFit).coerceIn(.62f,maxFit)
+        titlePaint.textSize=baseTitlePx*fit
+        titlePaint.color=ink.toArgb()
+        artistPaint.textSize=baseArtistPx*fit
+        artistPaint.color=ink.copy(alpha=.78f).toArgb()
+        val titleLayout=android.text.StaticLayout.Builder.obtain(item.name,0,item.name.length,titlePaint,width)
+            .setMaxLines(titleLines).setEllipsize(android.text.TextUtils.TruncateAt.END).setIncludePad(false).build()
+        val artistLayout=android.text.StaticLayout.Builder.obtain(item.singer,0,item.singer.length,artistPaint,width)
+            .setMaxLines(artistLines).setEllipsize(android.text.TextUtils.TruncateAt.END).setIncludePad(false).build()
+        val contentH=titleLayout.height+gap*fit+artistLayout.height
+        val topOffset=if(overArt) (height-contentH).coerceAtLeast(0f) else ((height-contentH)*.42f).coerceAtLeast(0f)
+        val bitmap=android.graphics.Bitmap.createBitmap(width,height,android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas=android.graphics.Canvas(bitmap)
+        canvas.save()
+        canvas.translate(0f,topOffset)
+        titleLayout.draw(canvas)
+        canvas.translate(0f,titleLayout.height+gap*fit)
+        artistLayout.draw(canvas)
+        canvas.restore()
+        return CaptionLayout(item,width,height,overArt,dark,bitmap,bitmap.asImageBitmap())
+    }
+
     fun requestFrame() {
         if(!closed&&!posted) { posted=true;android.view.Choreographer.getInstance().postFrameCallback(callback) }
     }

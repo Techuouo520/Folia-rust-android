@@ -115,7 +115,7 @@ impl State {
    if tw>=48.&&th>=30.{let(a,b)=self.project(tx,ty);let(c,d)=self.project(tx+tw,ty+th);out[o+10]=a;out[o+11]=b;out[o+12]=(c-a).max(0.);out[o+13]=(d-b).max(0.);
     // One uniform scale for glyphs. No separate X/Y font transforms.
     out[o+6]=1.-crate::render_policy::edge_factor(b+((d-b)*0.5),h,out[26],out[27]);
-    out[o+14]=(((c-a)/tw).min((d-b)/th)*font_scale).clamp(0.5,3.5);}
+    out[o+14]=(((c-a)/tw).min((d-b)/th)*font_scale).clamp(0.15,4.0);}
 
 
   }
