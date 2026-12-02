@@ -26,8 +26,19 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var player: FoliaPlayer? = null
-    private val wakeLock by lazy { (getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+    private val powerManager by lazy { getSystemService(Context.POWER_SERVICE) as android.os.PowerManager }
+    private val wakeLock by lazy { powerManager
         .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,"Folia:Playback").apply {setReferenceCounted(false)} }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val lowPower = when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> true
+                Intent.ACTION_SCREEN_ON -> false
+                else -> return
+            }
+            FoliaApp.from(context).bridge.setLowPowerAudio(lowPower)
+        }
+    }
     private val noisy = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action != AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
@@ -62,11 +73,18 @@ class PlaybackService : MediaSessionService() {
         AudioFocus.onChanged = { created.refresh() }
         refresh = { created.refresh() }
         val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(noisy, filter)
+            registerReceiver(screenReceiver, screenFilter)
         }
+        FoliaApp.from(this).bridge.setLowPowerAudio(!powerManager.isInteractive)
         created.refresh()
         scope.launch {
             while(isActive) {
@@ -92,6 +110,8 @@ class PlaybackService : MediaSessionService() {
         refresh = null
         AudioFocus.onChanged = null
         unregisterReceiver(noisy)
+        unregisterReceiver(screenReceiver)
+        FoliaApp.from(this).bridge.setLowPowerAudio(false)
         mediaSession?.run {
             player.release()
             release()

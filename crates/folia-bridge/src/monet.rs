@@ -167,7 +167,10 @@ struct Poster {
     presented: Option<(u64, usize, u64, u32, u32, u32, bool)>,
     events: Vec<(Event, Point)>,
 }
-thread_local! { static POSTER: RefCell<Option<Poster>> = const { RefCell::new(None) }; }
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static POSTER: RefCell<Option<Poster>> = const { RefCell::new(None) };
+}
 
 impl Poster {
     async fn new(window: Window) -> Result<Self, Box<dyn std::error::Error>> {
@@ -250,6 +253,8 @@ impl Poster {
         let theme = if dark { Theme::MIDNIGHT } else { Theme { background: Rgb::hex(0xf9f7f3), ..Theme::DAYLIGHT } };
         let appearance = folia_visualizer::MonetAppearance { shell_capsule: true, native_ticker: true, mobile_insets: self.mobile_insets, ..Default::default() };
         let spectrum = self.tuning.flag(monet::manifest(), "showAudioVisualization");
+        let playing = input.clock.as_ref().is_some_and(folia_player::PlaybackClock::is_playing);
+        let active_spectrum = spectrum && playing;
         let physical = viewport.physical_size();
         let key = (
             input.token,
@@ -261,20 +266,20 @@ impl Poster {
             dark,
         );
         let status = if lyrics.lines.is_empty() { 2 } else { 1 };
-        if !spectrum
+        if !active_spectrum
             && self.presented == Some(key)
             && self.events.is_empty()
             && self.pending_offset.is_none()
             && !self.state.monet_needs_frame()
         {
-            return Ok(status);
+            return Ok(status | 64);
         }
-        let audio = if spectrum { self.spectrum.sample(input) } else { AudioFrame::SILENT };
+        let audio = if active_spectrum { self.spectrum.sample(input) } else { AudioFrame::SILENT };
         let stage = Stage::<monet::Event>::new(Scene {
             monet: &appearance,
             style: Style::Monet,
             time,
-            lyrics: &lyrics,
+            lyrics,
             theme: &theme,
             audio: &audio,
             title: std::borrow::Cow::Borrowed(&track.title),
@@ -289,7 +294,7 @@ impl Poster {
             tuning: std::borrow::Cow::Borrowed(&self.tuning),
         });
         let bounds = Rectangle::with_size(size);
-        let tick = Event::Window(iced_core::window::Event::RedrawRequested(Instant::now().into()));
+        let tick = Event::Window(iced_core::window::Event::RedrawRequested(Instant::now()));
         stage.update(&mut self.state, &tick, bounds, mouse::Cursor::Unavailable);
         for (event, at) in self.events.drain(..) {
             if let Some(msg) = stage

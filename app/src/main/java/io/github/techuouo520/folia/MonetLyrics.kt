@@ -23,6 +23,9 @@ import android.os.SystemClock
 import android.view.Choreographer
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.techuouo520.folia.bridge.FoliaBridge
 import io.github.techuouo520.folia.bridge.PlaybackSnapshot
 import io.github.techuouo520.folia.bridge.TransportState
@@ -54,7 +57,17 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     val ground = if (dark) Color(0xFF09090B) else Color(0xFFF9F7F3)
     val viewport = LocalLyricsViewport.current
     val context = LocalContext.current
-    val rendering = active && !LocalPlayerCoversPage.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_START) started = true
+            if (event == Lifecycle.Event.ON_STOP) started = false
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val rendering = active && started && !LocalPlayerCoversPage.current
     val settings = remember(context) { MonetPreferences(context) }
     var posterView by remember { mutableStateOf<MonetPosterView?>(null) }
     val frost = rememberFrostBackdrop()
@@ -287,6 +300,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         val bounds = if (result and 32 != 0 || railDirty)
             bridge.monetTickerBounds().takeIf { it.size == 6 } else null
         if (bounds != null) railDirty = false
+        val staticFrame = (result and 64) != 0
         val offset = result ushr 8
         if ((status != 4 && status != lastStatus) || offset != 0 || bounds != null || lines != null) {
             if (status != 4) lastStatus = status
@@ -306,13 +320,17 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 }
             }
         }
-        schedule(when {
-            status == 3 || status == 5 -> 1000L
-            status == 0 -> 80L
-            status == 1 && !tickerReady -> 80L
-            !current.playing && SystemClock.uptimeMillis() > interactiveUntil -> 80L
-            else -> 0L
-        })
+        val settled = staticFrame && !current.playing && SystemClock.uptimeMillis() > interactiveUntil &&
+            status != 0 && status != 3 && status != 5 && tickerReady
+        if (!settled) {
+            schedule(when {
+                status == 3 || status == 5 -> 1000L
+                status == 0 -> 80L
+                status == 1 && !tickerReady -> 80L
+                !current.playing && SystemClock.uptimeMillis() > interactiveUntil -> 80L
+                else -> 0L
+            })
+        }
     }
 
     fun seek(ms: Long) {

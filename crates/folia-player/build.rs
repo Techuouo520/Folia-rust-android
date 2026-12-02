@@ -1,5 +1,8 @@
 fn main(){
  let mut build=cc::Build::new();build.cpp(true).std("c++17").opt_level(3).file("native/virtual_bass.cpp");
+ if std::env::var("CARGO_CFG_TARGET_ENV").as_deref()==Ok("msvc"){
+  build.define("_USE_MATH_DEFINES",None).flag("/EHsc");
+ }
  if std::env::var("CARGO_CFG_TARGET_OS").as_deref()==Ok("android"){
   build.cpp_link_stdlib("c++_static");build.file("native/output.cpp");println!("cargo:rustc-link-lib=aaudio");println!("cargo:rustc-link-lib=dl");
  }

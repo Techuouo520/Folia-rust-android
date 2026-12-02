@@ -7,6 +7,7 @@ unsafe extern "C" {
  fn folia_output_start(p:*mut c_void)->i32;
  fn folia_output_pause(p:*mut c_void)->i32;
  fn folia_output_maintain(p:*mut c_void);
+ fn folia_output_set_power_save(p:*mut c_void,enable:i32);
  fn folia_output_close(p:*mut c_void);
 }
 struct Callback{consumer:Consumer<f32>,tap:Producer<f32>,shared:Arc<Shared>,bass:Bass,token:u64,session:i32,ramp:f32}
@@ -14,6 +15,10 @@ pub struct Stream{raw:*mut c_void,callback:Box<Callback>}
 unsafe impl Send for Stream{} // close() joins native callbacks before dropping their context.
 impl Stream{
  pub fn maintain(&self){unsafe{folia_output_maintain(self.raw)}}
+ pub fn set_power_save(&self,enable:bool){
+  // SAFETY: self.raw is a live FoliaOutput owned by Stream until Drop; only called on the control thread.
+  unsafe{folia_output_set_power_save(self.raw,i32::from(enable))}
+ }
  pub fn play(&self)->Result<(),PlayerError>{check(unsafe{folia_output_start(self.raw)})}
  pub fn pause(&self)->Result<(),PlayerError>{check(unsafe{folia_output_pause(self.raw)})}
 }
@@ -57,7 +62,7 @@ unsafe extern "C" fn render(owner:*mut c_void,data:*mut f32,frames:i32,device:i3
  }
  if paired{c.bass.process(&mut out[..available],2,true);}
  let volume=c.shared.volume();let mut mono=[0.;256];let mut len=0;
- for frame in out[..available].chunks_exact_mut(2){c.ramp=(c.ramp+1./480.).min(1.);let v=volume*c.ramp;frame[0]*=v;frame[1]*=v;
+ for frame in out[..available].as_chunks_mut::<2>().0{c.ramp=(c.ramp+1./480.).min(1.);let v=volume*c.ramp;frame[0]*=v;frame[1]*=v;
   mono[len]=(frame[0]+frame[1])*0.5/if paired{bass::HEADROOM}else{1.};len+=1;if len==256{push_samples(&mut c.tap,&mono);len=0;}}
  if len>0{push_samples(&mut c.tap,&mono[..len]);}c.shared.add_played((available/2)as u64);
  if available==0&&done{c.shared.set_state(PlayerState::Ended);}

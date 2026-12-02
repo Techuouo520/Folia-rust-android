@@ -1,11 +1,15 @@
 // Process entry: Android context first, then the Rust bridge kept for the process lifetime.
 package io.github.techuouo520.folia
 
-import androidx.compose.runtime.*
 import android.app.Application
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
+import androidx.compose.runtime.*
 import io.github.techuouo520.folia.bridge.FoliaBridge
+import io.github.techuouo520.folia.bridge.PrefetchMode
 import java.util.Locale
 
 class FoliaApp : Application() {
@@ -20,6 +24,8 @@ class FoliaApp : Application() {
     internal lateinit var audioEffects: io.github.techuouo520.folia.audio.AudioEffects
         private set
 
+    private var lastPrefetchMode: PrefetchMode? = null
+
     override fun onCreate() {
         super.onCreate()
         displaySettings=DisplaySettings(this)
@@ -27,6 +33,44 @@ class FoliaApp : Application() {
         bridge = FoliaBridge.initialize(filesDir.absolutePath, cacheDir.absolutePath)
         bridge.setSystemLocale(Locale.getDefault().toLanguageTag())
         audioEffects=io.github.techuouo520.folia.audio.AudioEffects(this,bridge) {appearanceVersion++}
+        observeNetworkPrefetch()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (::bridge.isInitialized && shouldTrimSceneMemory(level)) {
+            bridge.trimMemory()
+            io.github.techuouo520.folia.spatial.DailySpatialCovers.trimShared()
+        }
+    }
+
+    private fun observeNetworkPrefetch() {
+        val manager = getSystemService(ConnectivityManager::class.java) ?: return
+        fun publish(capabilities: NetworkCapabilities?) {
+            val mode = when {
+                manager.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED ->
+                    PrefetchMode.OFF
+                capabilities == null || capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ->
+                    PrefetchMode.FULL
+                else -> PrefetchMode.METERED
+            }
+            if (mode != lastPrefetchMode) {
+                lastPrefetchMode = mode
+                bridge.setPrefetchMode(mode)
+            }
+        }
+        runCatching {
+            publish(manager.getNetworkCapabilities(manager.activeNetwork))
+            manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    publish(capabilities)
+                }
+
+                override fun onLost(network: Network) {
+                    publish(manager.getNetworkCapabilities(manager.activeNetwork))
+                }
+            })
+        }.onFailure { Log.w("Folia", "network prefetch observer unavailable", it) }
     }
 
     companion object {

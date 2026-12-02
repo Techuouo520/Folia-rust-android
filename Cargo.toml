@@ -12,31 +12,56 @@ license = "AGPL-3.0-only"
 repository = "https://github.com/Techuouo520/Folia-rust-android"
 
 [workspace.dependencies]
-folia-core = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main" }
-folia-i18n = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main" }
-folia-lyrics = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main" }
-folia-store = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main" }
+folia-core = { path = "crates/folia-core" }
+folia-i18n = { path = "crates/folia-i18n" }
+folia-lyrics = { path = "crates/folia-lyrics" }
+folia-store = { path = "crates/folia-store" }
 folia-player = { path = "crates/folia-player" }
-folia-library = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main" }
-folia-omni = { git = "https://github.com/Techuouo520/Folia-rust", branch = "main", default-features = false, features = ["netease", "kugou", "qq", "bodian", "qishui"] }
+folia-library = { path = "crates/folia-library" }
+folia-omni = { path = "crates/folia-omni", default-features = false, features = ["netease", "kugou", "qq", "bodian", "qishui"] }
 folia-render = { path = "crates/folia-render" }
 folia-visualizer = { path = "crates/folia-visualizer" }
+aes = "=0.8.4"
+base64 = "0.23.1"
 bytemuck = "1.25.2"
-parking_lot = "0.12.5"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-jni = "=0.22.4"
-ndk-context = "=0.1.1"
-wgpu = "27.0.1"
+bytes = "1.12.1"
+chacha20 = "=0.10.2"
+encoding_rs = "0.8.44"
 flate2 = "=1.1.10"
-image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+futures-util = { version = "0.3.34", features = ["sink"] }
 icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+jni = "=0.22.4"
+keyring = { version = "=4.2.0", features = ["android-native-keyring-store"] }
+lofty = "0.25.5"
 lyon_path = "1.0.19"
+md-5 = "=0.10.6"
+ndk-context = "=0.1.1"
+num-bigint = "=0.4.8"
+parking_lot = "0.12.5"
+qrcode = { version = "=0.14.1", default-features = false }
+quick-xml = "0.42.0"
+rayon = "1.12.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json", "form", "gzip", "deflate"] }
+ring = "=0.17.14"
+rquickjs = "=0.14.0"
+rsa = "=0.9.10"
+rumqttc = { version = "=0.25.1", default-features = false }
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "=0.7.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 thiserror = "2.0.21"
+tokio = { version = "1.54.1", default-features = false, features = ["sync", "rt", "time", "net", "macros"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 toml = "1.1.8"
 tracing = "0.1.44"
-keyring = { version = "=4.2.0", features = ["android-native-keyring-store"] }
-rquickjs = "=0.14.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 uniffi = "=0.32.2"
+walkdir = "2.5.0"
+wgpu = "27.0.1"
+zhconv = "0.4.2"
 iced_core = "=0.14.0"
 iced_graphics = { version = "=0.14.0", features = ["geometry"] }
 iced_widget = { version = "=0.14.2", default-features = false, features = ["canvas", "wgpu", "image"] }
@@ -62,10 +87,31 @@ opt-level = 3
 codegen-units = 1
 
 [profile.release]
+opt-level = 3
 lto = true
 codegen-units = 1
+panic = "abort"
 # UniFFI reads its metadata from this library. Gradle strips the copy that goes into the APK.
 strip = false
+
+# Keep hot rendering, audio, spatial and spring paths at opt-level = 3 while shrinking cold paths.
+[profile.release.package.folia-visualizer]
+opt-level = 3
+[profile.release.package.folia-spatial]
+opt-level = 3
+[profile.release.package.folia-player]
+opt-level = 3
+[profile.release.package.lyricchain_native]
+opt-level = 3
+
+[profile.release.package.folia-omni]
+opt-level = "z"
+[profile.release.package.folia-library]
+opt-level = "z"
+[profile.release.package.folia-store]
+opt-level = "z"
+[profile.release.package.folia-i18n]
+opt-level = "z"
 
 # Coverage gamma for dark text in web color mode; see crates/cryoglyph/PATCH.md.
 [patch.crates-io]

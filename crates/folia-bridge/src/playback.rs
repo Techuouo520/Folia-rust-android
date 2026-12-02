@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use folia_core::{AudioInput, AudioQuality, Lyrics, OnlineId, OnlineTrackInfo, Queue, Repeat, Track};
-use folia_omni::PrefetchPlan;
+use folia_omni::{PrefetchPlan, PrefetchPolicy};
 use folia_player::{Player, PlayerError, PlayerState};
 use parking_lot::Mutex;
 
@@ -107,6 +107,8 @@ struct Playback {
     failed_inputs: Vec<PathBuf>,
     prefetch: Arc<PrefetchFn>,
     prefetch_ready: bool,
+    prefetch_policy: PrefetchPolicy,
+    power_save: bool,
     issue: Option<PlaybackIssue>,
     loading: bool,
     quality: AudioQuality,
@@ -148,6 +150,8 @@ impl Playback {
             failed_inputs: Vec::new(),
             prefetch,
             prefetch_ready: false,
+            prefetch_policy: PrefetchPolicy::Full,
+            power_save: false,
             issue: None,
             loading: false,
             quality: AudioQuality::High,
@@ -265,6 +269,20 @@ impl Playback {
             Command::Queue(reply) => reply_send(reply, Ok(self.queue_tracks())),
             Command::PlayTracks { tracks, start, reply } => reply_send(reply, self.play_all(tracks, start)),
             Command::SetQuality { quality, reply } => reply_send(reply, self.set_quality(quality)),
+            Command::SetPrefetchPolicy(policy) => {
+                if self.prefetch_policy != policy {
+                    self.prefetch_policy = policy;
+                    self.refresh_prefetch();
+                }
+            }
+            Command::SetPowerSave(enable) => {
+                if self.power_save != enable {
+                    self.power_save = enable;
+                    if let Some(player) = &self.player {
+                        player.set_power_save(enable);
+                    }
+                }
+            }
             Command::Lyrics(reply) => reply_send(reply, Ok(self.lyric_view())),
             #[cfg(target_os = "android")]
             Command::RequestLyrics { id, provider, online_id, retry } => {
@@ -676,9 +694,14 @@ impl Playback {
         let ready = self.prefetch_ready && self.want_play && !self.loading
             && !self.player.as_ref().is_some_and(Player::is_buffering);
         let tracks = if ready {
-            folia_omni::prefetch_indices(self.queue.items().len(), self.queue.current_index(), self.queue.repeat)
-                .into_iter().filter_map(|index| self.queue.items().get(index))
-                .filter(|track| !track.online_id.is_empty()).map(Queued::core_track).collect()
+            folia_omni::prefetch_indices_with_policy(
+                self.queue.items().len(),
+                self.queue.current_index(),
+                self.queue.repeat,
+                self.prefetch_policy,
+            )
+            .into_iter().filter_map(|index| self.queue.items().get(index))
+            .filter(|track| !track.online_id.is_empty()).map(Queued::core_track).collect()
         } else { Vec::new() };
         (self.prefetch)(PrefetchPlan { tracks, quality: self.quality });
     }
@@ -789,6 +812,7 @@ impl Playback {
         if self.player.is_none() {
             let player = Player::new().map_err(play_err)?;
             player.set_volume(self.volume);
+            player.set_power_save(self.power_save);
             tracing::info!("audio output opened");
             self.player = Some(player);
         }
@@ -861,6 +885,8 @@ enum Command {
     Queue(Sender<Result<Vec<LibraryTrack>, BridgeError>>),
     PlayTracks { tracks: Vec<LibraryTrack>, start: i32, reply: Sender<Result<(), BridgeError>> },
     SetQuality { quality: AudioQuality, reply: Sender<Result<(), BridgeError>> },
+    SetPrefetchPolicy(PrefetchPolicy),
+    SetPowerSave(bool),
     Lyrics(Sender<Result<crate::LyricSnapshot, BridgeError>>),
     #[cfg(target_os = "android")]
     RequestLyrics { id: i64, provider: String, online_id: String, retry: bool },
@@ -996,6 +1022,24 @@ impl PlaybackHost {
 
     pub(crate) fn set_quality(&self, quality: AudioQuality) -> Result<(), BridgeError> {
         self.roundtrip(|reply| Command::SetQuality { quality, reply })
+    }
+
+    pub(crate) fn set_prefetch_policy(&self, policy: PrefetchPolicy) {
+        let guard = self.commands.lock();
+        if let Some(commands) = guard.as_ref()
+            && commands.send(Command::SetPrefetchPolicy(policy)).is_err()
+        {
+            tracing::warn!("playback thread dropped a prefetch policy update");
+        }
+    }
+
+    pub(crate) fn set_power_save(&self, enable: bool) {
+        let guard = self.commands.lock();
+        if let Some(commands) = guard.as_ref()
+            && commands.send(Command::SetPowerSave(enable)).is_err()
+        {
+            tracing::warn!("playback thread dropped a power-save update");
+        }
     }
 
     #[cfg(target_os = "android")]

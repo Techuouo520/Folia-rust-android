@@ -7,7 +7,7 @@
 #include <atomic>
 struct FoliaOutput {
  AAudioStream* stream=nullptr;void* owner;
- int device=0,burst=0,buffer=0,xruns=0;
+ int device=0,burst=0,buffer=0,capacity=0,xruns=0,power_save=0;
  std::atomic<bool> closing{false};
  void(*render)(void*,float*,int,int);void(*error)(void*,int);
 };
@@ -39,7 +39,8 @@ extern "C" void* folia_output_open(void* owner,void(*render)(void*,float*,int,in
  }
  p->device=AAudioStream_getDeviceId(p->stream);
  p->burst=std::max(1,AAudioStream_getFramesPerBurst(p->stream));
- p->buffer=AAudioStream_setBufferSizeInFrames(p->stream,p->burst*3);
+ p->capacity=std::max(p->burst,AAudioStream_getBufferCapacityInFrames(p->stream));
+ p->buffer=AAudioStream_setBufferSizeInFrames(p->stream,std::min(p->capacity,p->burst*3));
  if(p->buffer<0)p->buffer=AAudioStream_getBufferSizeInFrames(p->stream);
  return p;
 }
@@ -48,11 +49,24 @@ extern "C" int folia_output_pause(void* p){return AAudioStream_requestPause(stat
 extern "C" void folia_output_close(void* raw){auto* p=static_cast<FoliaOutput*>(raw);p->closing.store(true,std::memory_order_release);AAudioStream_requestStop(p->stream);AAudioStream_close(p->stream);delete p;}
 
 // Called only on the control thread. Never resize buffers, allocate or lock in the callback.
+extern "C" void folia_output_set_power_save(void* raw,int enable){
+ auto* p=static_cast<FoliaOutput*>(raw);if(p->closing.load())return;
+ const int next=enable?1:0;
+ if(p->power_save==next)return;
+ p->power_save=next;
+ const int target=next
+  ?std::min(p->capacity,p->burst*16)
+  :std::min(p->capacity,std::max(p->burst*3,p->xruns>0?p->burst*4:p->burst*3));
+ const int result=AAudioStream_setBufferSizeInFrames(p->stream,target);
+ if(result>0)p->buffer=result;
+}
+
+// Called only on the control thread. Never resize buffers, allocate or lock in the callback.
 extern "C" void folia_output_maintain(void* raw){
  auto* p=static_cast<FoliaOutput*>(raw);if(p->closing.load())return;
  const int count=AAudioStream_getXRunCount(p->stream);
- if(count>p->xruns&&p->buffer<p->burst*8){
-  const int result=AAudioStream_setBufferSizeInFrames(p->stream,std::min(p->burst*8,p->buffer+p->burst));
+ if(!p->power_save&&count>p->xruns&&p->buffer<p->burst*8){
+  const int result=AAudioStream_setBufferSizeInFrames(p->stream,std::min(p->capacity,std::min(p->burst*8,p->buffer+p->burst)));
   if(result>0)p->buffer=result;
  }
  if(count>=0)p->xruns=count;

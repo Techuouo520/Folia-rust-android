@@ -123,6 +123,23 @@ impl CoverHost {
         self.result(&key.to_owned(), false)
     }
 
+    pub(crate) fn trim(&self) {
+        let mut queue = self.queue.0.lock();
+        let mut pending = self.pending.lock();
+        let mut kept = VecDeque::new();
+        for ask in queue.items.drain(..) {
+            if ask.key.starts_with("playback:") {
+                kept.push_back(ask);
+            } else {
+                pending.remove(&ask.key);
+            }
+        }
+        queue.items = kept;
+        drop(pending);
+        drop(queue);
+        self.cache.lock().clear();
+    }
+
     pub(crate) fn playback(&self, path: String, url: String) -> CoverLookup {
         if path.is_empty() && url.is_empty() { return CoverLookup::Missing; }
         let key = format!("playback:1024:{}:{path}{url}", path.len());

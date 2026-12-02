@@ -661,6 +661,30 @@ impl FoliaBridge {
     pub fn cover_lookup(&self, key: String) -> covers::CoverLookup {
         self.covers.lookup(&key)
     }
+
+    pub fn trim_memory(&self) {
+        self.covers.trim();
+    }
+
+    pub fn set_prefetch_mode(&self, mode: PrefetchMode) {
+        let policy = match mode {
+            PrefetchMode::Full => folia_omni::PrefetchPolicy::Full,
+            PrefetchMode::Metered => folia_omni::PrefetchPolicy::Metered,
+            PrefetchMode::Off => folia_omni::PrefetchPolicy::Off,
+        };
+        self.playback.set_prefetch_policy(policy);
+    }
+
+    pub fn set_low_power_audio(&self, enable: bool) {
+        self.playback.set_power_save(enable);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum PrefetchMode {
+    Full,
+    Metered,
+    Off,
 }
 
 impl FoliaBridge {

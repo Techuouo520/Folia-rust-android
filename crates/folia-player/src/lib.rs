@@ -34,6 +34,7 @@ pub enum PlayerError {
     NoDevice,
     #[error("Android audio output failed: {0}")]
     Output(String),
+    #[cfg(not(target_os = "android"))]
     #[error("audio output device error")]
     Device(#[source] cpal::Error),
     #[error("unsupported output sample format {0}")]
@@ -67,6 +68,7 @@ pub struct Status {
 pub struct PlaybackClock { shared:Arc<Shared>, rate:u32, analyser: Arc<std::sync::Mutex<Analyser>> }
 impl PlaybackClock {
     pub fn position(&self) -> f64 { timeline(&self.shared,self.rate).position }
+    pub fn is_playing(&self) -> bool { self.shared.state() == PlayerState::Playing }
     pub fn belongs_to(&self, player: &Player) -> bool { Arc::ptr_eq(&self.shared, &player.shared) }
     pub fn spectrum(&self, wall_ms: f64) -> AudioFrame {
         self.analyser.lock().map_or(AudioFrame::SILENT, |mut tap| {
@@ -227,6 +229,14 @@ impl Player {
         #[cfg(target_os="android")]
         self.stream.maintain();
         self.timeline_status()
+    }
+
+    /// Expands the AAudio buffer while the screen is off to reduce wakeups; restores low latency when interactive.
+    pub fn set_power_save(&self, enable: bool) {
+        #[cfg(target_os = "android")]
+        self.stream.set_power_save(enable);
+        #[cfg(not(target_os = "android"))]
+        let _ = enable;
     }
 
     /// Read the playback clock without doing output-stream maintenance on render ticks.
