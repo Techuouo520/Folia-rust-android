@@ -9,6 +9,7 @@ internal class CornerNavigation {
     private var entry by mutableStateOf<CollectionEntry?>(null)
     private var album by mutableStateOf<AlbumCamera?>(null)
     private var bubbleLyrics by mutableStateOf<BubbleLyricsEntry?>(null)
+    private var collectionPlayAll by mutableStateOf<Pair<Any, () -> Unit>?>(null)
     // Current rendered MusicBar geometry (dp), shared with its attached settings entry.
     var cardFrost by mutableStateOf<FrostBackdrop?>(null)
     var playerPresentation by mutableStateOf<State<PlayerReflowTarget>?>(null)
@@ -27,12 +28,16 @@ internal class CornerNavigation {
     val lyricsRequested get() = bubbleLyrics?.openRequested ?: (album?.entering == true)
     val insideAlbum get() = bubbleLyrics != null || album?.entering == true
     val expanded get() = (insideAlbum || entry?.openRequested == true) && !playerVisible
+    val playAllExpanded get() = collectionPlayAll != null && entry?.openRequested == true && !insideAlbum && !playerVisible
     fun attach(owner: CollectionEntry) { entry=owner }
     fun detach(owner: CollectionEntry) { if(entry===owner) entry=null }
     fun attach(owner: AlbumCamera) { album=owner }
     fun detach(owner: AlbumCamera) { if(album===owner) album=null }
     fun attach(owner: BubbleLyricsEntry) { bubbleLyrics=owner }
     fun detach(owner: BubbleLyricsEntry) { if(bubbleLyrics===owner) bubbleLyrics=null }
+    fun attachPlayAll(owner: Any, action: () -> Unit) { collectionPlayAll = owner to action }
+    fun detachPlayAll(owner: Any) { if (collectionPlayAll?.first === owner) collectionPlayAll = null }
+    fun playAll() { collectionPlayAll?.second?.invoke() }
     fun back() {
         bubbleLyrics?.let { it.openRequested=false; return }
         val camera=album

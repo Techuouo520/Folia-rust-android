@@ -49,8 +49,9 @@ internal fun CornerBubble(
     artworkPlaceholder: (@Composable () -> Unit)? = null,
     dockWidth: Dp = CORNER_BUTTON_DIAMETER.dp, dockHeight: Dp = CORNER_BUTTON_DIAMETER.dp,
     dockGlassAlpha: Float = 1f, dockFrost: FrostBackdrop? = null, dockFrostWeight: Float = 0f,
-    dockGlyphSize: Dp? = null, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null, backEnabled: Boolean = false,
-    onBackPressed: (Boolean)->Unit = {}, onBack: ()->Unit = {},
+    dockGlyphSize: Dp? = null, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null,
+    secondaryGlyph: SceneGlyph = SceneGlyph.Back, secondaryLabel: String? = null, secondaryEnabled: Boolean = false,
+    onSecondaryPressed: (Boolean)->Unit = {}, onSecondary: ()->Unit = {},
     onPressed: (Boolean)->Unit, onGeometryChanged: ()->Unit, onClick: ()->Unit, content: @Composable ()->Unit,
 ) {
     val scroll=rememberScrollState()
@@ -122,14 +123,14 @@ internal fun CornerBubble(
         }.single().measure(Constraints.fixed((dockWidth.toPx()*motion.pressScaleX).roundToInt(),(dockHeight.toPx()*motion.pressScaleY).roundToInt()))
         val backSize = reach.coerceAtMost(CORNER_BUTTON_DIAMETER)
         val back=if(dockMotion!=null && backSize>.01f) subcompose("back") {
-            val label=stringResource(R.string.collection_back)
+            val actionLabel=secondaryLabel ?: stringResource(R.string.collection_back)
             val ink=MaterialTheme.colorScheme.onSurface
             Box(Modifier.fillMaxSize().clip(CircleShape)
-                .cornerAction(label,backEnabled,onBackPressed,onBack),
+                .cornerAction(actionLabel,secondaryEnabled,onSecondaryPressed,onSecondary),
                 contentAlignment=androidx.compose.ui.Alignment.Center) {
                 Canvas(Modifier.requiredSize(21.dp).graphicsLayer {
                     scaleX=motion.pressScaleX;scaleY=motion.pressScaleY
-                }) {scale(size.width/24,size.height/24,Offset.Zero) {drawSceneGlyph(SceneGlyph.Back,ink)}}
+                }) {scale(size.width/24,size.height/24,Offset.Zero) {drawSceneGlyph(secondaryGlyph,ink)}}
             }
         }.single().measure(Constraints.fixed(
             max(1,(backSize*motion.pressScaleX*density).roundToInt()),

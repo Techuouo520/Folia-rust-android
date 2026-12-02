@@ -64,6 +64,20 @@ internal fun CollectionDetail(bridge: FoliaBridge, cache: CollectionCache, item:
         }
     } }
     var albumVisible by remember(key) { mutableStateOf(false) }
+    val entry = LocalCollectionEntry.current
+    val navigation = LocalCornerNavigation.current
+    val playAllReady = active && !page.loading && page.tracks.isNotEmpty()
+    val latestOnPlay = rememberUpdatedState(onPlay)
+    DisposableEffect(navigation, entry, key, playAllReady) {
+        val owner: Any = entry ?: key
+        if (playAllReady) {
+            navigation?.attachPlayAll(owner) {
+                val list = tracks.value
+                if (list.isNotEmpty()) latestOnPlay.value(list, 0)
+            }
+        }
+        onDispose { navigation?.detachPlayAll(owner) }
+    }
     val playback=shell.playback
     val playingKey=remember(visible,catalogue,playback.provider,playback.onlineId,playback.trackId) {
         visible.firstOrNull { cell ->

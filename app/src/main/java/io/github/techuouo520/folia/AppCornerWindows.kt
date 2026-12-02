@@ -61,8 +61,10 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     val rightAnchor=rustTravel(viewport.width-viewport.right-10f,14.0,viewport.width-viewport.right-10f)
     val topAnchor=rustTravel(viewport.top+4f,14.0,viewport.top+4f)
     var backPressed by remember {mutableStateOf(false)}
+    var playAllPressed by remember {mutableStateOf(false)}
     val turn = remember { floatArrayOf(0f,0f,0f,1f,90f) }
     val dockMotion=remember {CornerMotion().apply {bounds(CORNER_BUTTON_DIAMETER,CORNER_BUTTON_DIAMETER*2,false)}}
+    val rightDockMotion=remember {CornerMotion().apply {bounds(CORNER_BUTTON_DIAMETER,CORNER_BUTTON_DIAMETER*2,false)}}
     var owner by remember {mutableStateOf<String?>(null)}
     var requested by remember {mutableStateOf<String?>(null)}
     var accountPressed by remember {mutableStateOf(false)}
@@ -72,7 +74,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     val accountMotion=remember {CornerMotion()}
     val settingsMotion=remember {CornerMotion()}
     LaunchedEffect(Unit) {
-        snapshotFlow {listOf(requested,accountPressed,settingsPressed,backPressed,navigation.expanded,navigation.insideAlbum,layoutSignal)}.collectLatest {
+        snapshotFlow {listOf(requested,accountPressed,settingsPressed,backPressed,playAllPressed,navigation.expanded,navigation.playAllExpanded,navigation.insideAlbum,layoutSignal)}.collectLatest {
             if(owner==null && requested!=null) owner=requested
             var last=withFrameNanos{it}
             do {
@@ -80,14 +82,16 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 withFrameNanos {now->
                     val dt=(now-last)/1e9f;last=now
                     val dockMoving=dockMotion.step(navigation.expanded,dt)
+                    val rightDockMoving=rightDockMotion.step(navigation.playAllExpanded,dt)
                     val turning = MotionKernel.backDock(turn,navigation.insideAlbum,dt)
                     val dock = dockMotion.rect()
                     val reach = (dock.height-CORNER_BUTTON_DIAMETER).coerceAtLeast(0f)
                     accountMotion.dockBounds(dock.copy(right=dock.right+reach*turn[2],
                         bottom=dock.top+CORNER_BUTTON_DIAMETER+reach*turn[3]))
+                    if (navigation.cardFusion <= 0f) settingsMotion.dockBounds(rightDockMotion.rect())
                     val a=accountMotion.step(owner=="account"&&requested==owner,dt,accountPressed||backPressed)
-                    val s=settingsMotion.step(owner=="settings"&&requested==owner,dt,settingsPressed)
-                    moving=a||s||dockMoving||turning
+                    val s=settingsMotion.step(owner=="settings"&&requested==owner,dt,settingsPressed||playAllPressed)
+                    moving=a||s||dockMoving||rightDockMoving||turning
                     if(owner!=null && requested!=owner && (if(owner=="account") accountMotion else settingsMotion).docked) {
                         owner=requested
                         moving=moving||owner!=null
@@ -121,7 +125,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 val buttonSize=CORNER_BUTTON_DIAMETER+(LandscapeCardButtonSize.value-CORNER_BUTTON_DIAMETER)*f
                 // Size/material use the card's existing Rust fusion channel, including
                 // mid-flight reversals. The expanded settings sheet remains full opacity.
-                if(right) SideEffect {
+                if(right && f > 0f) SideEffect {
                     settingsMotion.dockBounds(CornerRect(CORNER_BUTTON_DIAMETER-buttonSize,0f,
                         CORNER_BUTTON_DIAMETER,buttonSize))
                 }
@@ -149,9 +153,12 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         dockGlassAlpha=if(right) 1f+(LandscapeCardGlassAlpha-1f)*f else 1f,
                         dockFrost=if(right && f>0f) navigation.cardFrost else null,
                         dockFrostWeight=if(right) f else 0f,
-                        dockMotion=if(right) null else dockMotion, backTurn=if(right) null else turn,
-                        backEnabled=!right&&!inputHidden&&navigation.expanded&&owner==null,
-                        onBackPressed={backPressed=it},onBack=navigation::back,
+                        dockMotion=if(right) rightDockMotion else dockMotion, backTurn=if(right) null else turn,
+                        secondaryGlyph=if(right) SceneGlyph.Play else SceneGlyph.Back,
+                        secondaryLabel=if(right) bridge.t("playlist.playAll") else null,
+                        secondaryEnabled=if(right) navigation.playAllExpanded&&owner==null&&f<=0f else !inputHidden&&navigation.expanded&&owner==null,
+                        onSecondaryPressed={if(right) playAllPressed=it else backPressed=it},
+                        onSecondary=if(right) navigation::playAll else navigation::back,
                         avatar=if(right) null else avatar,
                         label=if(right) "设置" else "用户账户",
                         title=if(right) "设置" else "账户",
