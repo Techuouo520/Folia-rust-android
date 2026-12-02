@@ -74,6 +74,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     val languages=remember {listOf("system" to "跟随系统","zh-CN" to "简体中文","zh-TW" to "繁體中文","en" to "English","in" to "Bahasa Indonesia","vi" to "Tiếng Việt")}
     WindowGroup("外观",dark) {
         SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
+        SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
         AppearanceChoices(app.displaySettings)
         SettingsDropdown("界面语言",language,languages,dark,menu=="language"&&interactive,
             onOpen={menu="language"},onDismiss={menu=null}) {id->

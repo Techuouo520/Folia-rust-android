@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -103,11 +104,13 @@ internal fun MusicBarBubble(
     val motion = remember { CornerMotion(bottomOrigin = true, initiallyOpen = expanded, flight = flight) }
     val frame = remember { mutableIntStateOf(0) }
     frame.intValue
+    val centerExpanded = FoliaApp.from(LocalContext.current).displaySettings.centerMusicBarEnabled
     val normalWidth = (viewport.width-viewport.left-viewport.right-20f).coerceIn(50f,420f)
     val side = flight.rightShare
     val dockWeight = 1f-motion.progress
+    val effectiveSide = if (centerExpanded) side*dockWeight + .5f*(1f-dockWeight) else side
     val normalLeft = viewport.left+10f +
-        (viewport.width-viewport.left-viewport.right-20f-normalWidth)*side - 14f*(2f*side-1f)*dockWeight
+        (viewport.width-viewport.left-viewport.right-20f-normalWidth)*effectiveSide - 14f*(2f*side-1f)*dockWeight
     val normalBottom = viewport.height-viewport.bottom-20f - (8f+16f*4f*side*(1f-side))*dockWeight
     val presentation = rememberPlayerReflow(if (fused)
         PlayerReflowTarget(viewport.cardX,viewport.cardY+viewport.cardHeight,viewport.cardWidth,1f)

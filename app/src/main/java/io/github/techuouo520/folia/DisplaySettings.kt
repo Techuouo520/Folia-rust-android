@@ -20,4 +20,11 @@ internal class DisplaySettings(context: Context) {
         hdrEnabled=enabled
         store.edit().putBoolean("hdr-enabled",enabled).apply()
     }
+    var centerMusicBarEnabled by mutableStateOf(store.getBoolean("center-music-bar",false))
+        private set
+    fun setCenterMusicBar(enabled: Boolean) {
+        if(centerMusicBarEnabled==enabled) return
+        centerMusicBarEnabled=enabled
+        store.edit().putBoolean("center-music-bar",enabled).apply()
+    }
 }
