@@ -100,9 +100,9 @@ val rustTarget = abiToRustTarget[targetAbi]
     ?: error("Unsupported folia.abi '$targetAbi'; expected one of ${abiToRustTarget.keys.joinToString(", ")}")
 val excludedAbis = (abiToRustTarget.keys - targetAbi) + "armeabi"
 val configuredVersionName = providers.gradleProperty("folia.versionName").orNull
-    ?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.0"
+    ?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.1"
 val configuredVersionCode = providers.gradleProperty("folia.versionCode").orNull
-    ?.trim()?.toIntOrNull() ?: 1
+    ?.trim()?.toIntOrNull() ?: 101
 
 abstract class StageNative : DefaultTask() {
     @get:Input
