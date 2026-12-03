@@ -13,8 +13,10 @@ mod library;
 mod online;
 mod playback;
 mod settings;
+pub mod updater;
 mod wall;
 
+pub use updater::{UpdatePhase, UpdateSnapshot, UpdateSource};
 pub use wall::{PointerEnd, WallBoard};
 
 #[cfg(target_os = "android")]
@@ -280,6 +282,7 @@ pub struct FoliaBridge {
     online: online::OnlineHost,
     covers: covers::CoverHost,
     playback: playback::PlaybackHost,
+    updater: updater::UpdateHost,
 }
 
 #[uniffi::export]
@@ -308,6 +311,7 @@ impl FoliaBridge {
         let library = library::LibraryHost::open(&dirs.data.join("library.db"))?;
         let online = online::OnlineHost::start(&dirs.cache, &dirs.config, &dirs.data)?;
         let covers = covers::CoverHost::start(online.cover_fetcher());
+        let updater = updater::UpdateHost::start(dirs.cache.clone())?;
         let playback = playback::PlaybackHost::start(
             online.audio_fetcher(), online.lyrics_fetcher(), online.prefetcher(), dirs.config.join("playback-resume.json"),
         )?;
@@ -316,7 +320,7 @@ impl FoliaBridge {
         playback.set_quality(settings.audio_quality())?;
         online.restore(settings.online_provider());
         tracing::info!(data = %dirs.data.display(), "bridge initialized");
-        Ok(std::sync::Arc::new(Self { dirs, settings, library, online, covers, playback }))
+        Ok(std::sync::Arc::new(Self { dirs, settings, library, online, covers, playback, updater }))
     }
 
     pub fn text(&self, language_tag: String, key: String) -> Result<String, BridgeError> {
@@ -623,6 +627,22 @@ impl FoliaBridge {
 
     pub fn begin_collection(&self, key: String) {
         self.online.begin_collection(&key);
+    }
+
+    pub fn begin_update_check(&self, source: UpdateSource, current_version: String, abi: String, locale: String) {
+        self.updater.begin_check(source, current_version, abi, locale);
+    }
+
+    pub fn begin_update_download(&self) {
+        self.updater.begin_download();
+    }
+
+    pub fn update_snapshot(&self) -> UpdateSnapshot {
+        self.updater.snapshot()
+    }
+
+    pub fn cleanup_old_updates(&self, current_version: String) {
+        self.updater.cleanup(&current_version);
     }
 
     pub fn collection_page(&self, key: String) -> CollectionPage {

@@ -1031,6 +1031,8 @@ dependencies = [
 name = "folia-bridge"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
  "folia-core",
  "folia-i18n",
  "folia-library",
@@ -1051,7 +1053,10 @@ dependencies = [
  "ndk-context",
  "parking_lot",
  "raw-window-handle",
+ "reqwest",
+ "ring",
  "rquickjs",
+ "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",

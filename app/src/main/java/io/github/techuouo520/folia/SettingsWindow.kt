@@ -45,7 +45,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     val settings=engine.settings
     val prefs=settings.value
     var section by remember {mutableStateOf("sound")}
-    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观")}
+    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","about" to "关于")}
     var menu by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(interactive) {if(!interactive) menu=null}
     BackHandler(menu!=null){menu=null}
@@ -93,7 +93,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                         menu=null
                     }
                 }
-                else -> WindowGroup(null,dark) {
+                "appearance" -> WindowGroup(null,dark) {
                     SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
                     SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
                     AppearanceChoices(app.displaySettings)
@@ -103,6 +103,14 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                         menu=null
                     }
                 }
+                else -> AboutSettingsSection(
+                    updater = app.updateManager,
+                    dark = dark,
+                    interactive = interactive,
+                    sourceMenuOpen = menu == "update_source",
+                    onOpenSourceMenu = { menu = "update_source" },
+                    onDismissSourceMenu = { menu = null },
+                )
             }
         }
     }
@@ -130,6 +138,12 @@ private fun SettingsToggle(title: String,detail: String?,checked: Boolean,dark: 
         }
         Switch(checked=checked,onCheckedChange=change,modifier=Modifier.semantics {contentDescription=title})
     }
+}
+
+@Composable
+internal fun SettingsDropdownRow(title: String,value: String,options: List<Pair<String,String>>,dark: Boolean,
+    expanded: Boolean,onOpen: ()->Unit,onDismiss: ()->Unit,onSelect: (String)->Unit) {
+    SettingsDropdown(title,value,options,dark,expanded,onOpen,onDismiss,onSelect)
 }
 
 @Composable

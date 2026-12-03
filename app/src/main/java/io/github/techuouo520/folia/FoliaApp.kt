@@ -24,6 +24,9 @@ class FoliaApp : Application() {
     internal lateinit var audioEffects: io.github.techuouo520.folia.audio.AudioEffects
         private set
 
+    internal lateinit var updateManager: UpdateManager
+        private set
+
     private var lastPrefetchMode: PrefetchMode? = null
 
     override fun onCreate() {
@@ -33,6 +36,10 @@ class FoliaApp : Application() {
         bridge = FoliaBridge.initialize(filesDir.absolutePath, cacheDir.absolutePath)
         bridge.setSystemLocale(Locale.getDefault().toLanguageTag())
         audioEffects=io.github.techuouo520.folia.audio.AudioEffects(this,bridge) {appearanceVersion++}
+        updateManager = UpdateManager(this, bridge).apply {
+            cleanupOnStartup()
+            maybeAutoCheckOnStartup()
+        }
         observeNetworkPrefetch()
     }
 
