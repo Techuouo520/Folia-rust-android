@@ -1,8 +1,19 @@
 package io.github.techuouo520.folia
 
 import androidx.compose.runtime.*
+import io.github.techuouo520.folia.bridge.LibraryTrack
 import io.github.techuouo520.folia.spatial.AlbumCamera
 import io.github.techuouo520.folia.spatial.CollectionEntry
+import io.github.techuouo520.folia.spatial.SpatialItem
+
+internal data class SearchSession(
+    val items: List<SpatialItem>,
+    val playingKey: String?,
+    val scopeTitle: String,
+    val onJumpToIndex: (Int) -> Unit,
+    val onActivateItem: (SpatialItem) -> Unit,
+    val onPlayOnline: (List<LibraryTrack>, Int) -> Unit,
+)
 
 /** The visible collection owns navigation; cached/disposed pages cannot clear a newer owner. */
 internal class CornerNavigation {
@@ -10,6 +21,11 @@ internal class CornerNavigation {
     private var album by mutableStateOf<AlbumCamera?>(null)
     private var bubbleLyrics by mutableStateOf<BubbleLyricsEntry?>(null)
     private var collectionPlayAll by mutableStateOf<Pair<Any, () -> Unit>?>(null)
+    var homeSearchSession by mutableStateOf<SearchSession?>(null)
+    var searchSession by mutableStateOf<SearchSession?>(null)
+    var searchOpen by mutableStateOf(false)
+    var searchProgress by mutableFloatStateOf(0f)
+    var queueOpen by mutableStateOf(false)
     // Current rendered MusicBar geometry (dp), shared with its attached settings entry.
     var cardFrost by mutableStateOf<FrostBackdrop?>(null)
     var playerPresentation by mutableStateOf<State<PlayerReflowTarget>?>(null)
@@ -38,7 +54,13 @@ internal class CornerNavigation {
     fun attachPlayAll(owner: Any, action: () -> Unit) { collectionPlayAll = owner to action }
     fun detachPlayAll(owner: Any) { if (collectionPlayAll?.first === owner) collectionPlayAll = null }
     fun playAll() { collectionPlayAll?.second?.invoke() }
+    fun openSearch(session: SearchSession) {
+        searchSession = session
+        searchOpen = true
+    }
+    fun closeSearch() { searchOpen = false }
     fun back() {
+        if (searchOpen) { searchOpen = false; return }
         bubbleLyrics?.let { it.openRequested=false; return }
         val camera=album
         if(camera?.entering==true) camera.entering=false else entry?.openRequested=false

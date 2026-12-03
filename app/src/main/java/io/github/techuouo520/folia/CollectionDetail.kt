@@ -64,6 +64,8 @@ internal fun CollectionDetail(bridge: FoliaBridge, cache: CollectionCache, item:
         }
     } }
     var albumVisible by remember(key) { mutableStateOf(false) }
+    var focusNonce by remember(key) { mutableIntStateOf(0) }
+    var focusRequest by remember(key) { mutableStateOf<Pair<Int, Int>?>(null) }
     val entry = LocalCollectionEntry.current
     val navigation = LocalCornerNavigation.current
     val playAllReady = active && !page.loading && page.tracks.isNotEmpty()
@@ -97,6 +99,7 @@ internal fun CollectionDetail(bridge: FoliaBridge, cache: CollectionCache, item:
             onAlbumVisible={ albumVisible=it },
             items=visible,dark=dark,playingKey=playingKey,playing=playback.state==TransportState.PLAYING,
             source=source,initialStyle=style,chrome=false,expansionComplete=expanded,interactive=interactive,sceneActive=active,bottomInset=bottomInset,
+            focusRequest=focusRequest,
             onFramePresented={titleBackdrop.sourceFramePresented();onFramePresented()},
             onPlay={ cell -> indices.value[cell.key]?.let {onPlay(tracks.value,it)} },onToggle=onToggle,
             onNext={ cell -> indices.value[cell.key]?.let {index -> action {bridge.enqueueNext(listOf(tracks.value[index]))} } },
@@ -112,7 +115,26 @@ internal fun CollectionDetail(bridge: FoliaBridge, cache: CollectionCache, item:
             },
         )
         }
-        if (!albumVisible) CollectionHeading(page.title.ifBlank {item.name},"${page.tracks.size}  /  ${item.singer}",dark,titleBackdrop)
+        if (!albumVisible) CollectionHeading(
+            page.title.ifBlank { item.name },
+            "${page.tracks.size}  /  ${item.singer}",
+            dark,
+            titleBackdrop,
+            onClick = if (interactive && visible.isNotEmpty()) {
+                {
+                    navigation?.openSearch(
+                        SearchSession(
+                            items = visible,
+                            playingKey = playingKey,
+                            scopeTitle = page.title.ifBlank { item.name },
+                            onJumpToIndex = { idx -> focusRequest = (++focusNonce) to idx },
+                            onActivateItem = { cell -> indices.value[cell.key]?.let { onPlay(tracks.value, it) } },
+                            onPlayOnline = onPlay,
+                        )
+                    )
+                }
+            } else null,
+        )
         if(visible.isEmpty()) Column(Modifier.align(Alignment.Center).padding(28.dp),horizontalAlignment=Alignment.CenterHorizontally,
             verticalArrangement=Arrangement.spacedBy(12.dp)) {
             if(page.loading) {if(active) SceneLoading(dark)}

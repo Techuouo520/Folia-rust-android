@@ -16,6 +16,7 @@ impl State {
     }}
     self.playing_song=song;self.playing=next;self.running=a>0.5;}
    14=>{if let Some(cell)=self.playing{self.selected=cell;self.follow=true;}else{return false}}
+   34=>{if index<0||(index as usize)>=self.count{return false}let song=index as usize;let cell=self.playback_cell(song);self.bindings.insert(cell,song);self.close_actions();self.selected=cell;self.follow=true;}
    15..=19|21..=22=>return self.context_command(op,index),
    20=>{if index<0||index as usize>=self.count{return false}let removed=index as usize;let removes_action=self.hidden_cell.or(self.action_cell).map(|cell|self.song(cell))==Some(removed);self.count-=1;
     for song in self.bindings.values_mut(){if *song>removed{*song-=1;}else if *song==removed{*song=removed.min(self.count.saturating_sub(1));}}

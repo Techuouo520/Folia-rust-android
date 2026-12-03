@@ -104,6 +104,8 @@ fun SpatialMap(
     savedCollectionKey: String? = null,
     savedCollectionStyle: Int = initialStyle,
     onCollectionStateChanged: (String?, Int) -> Unit = { _, _ -> },
+    focusRequest: Pair<Int, Int>? = null,
+    openCollectionRequest: Pair<Int, String>? = null,
     albumContent: @Composable (String) -> Unit,
     onAlbumVisible: (Boolean) -> Unit = {},
     collectionContent: @Composable (SpatialItem, Int, Boolean, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
@@ -158,7 +160,7 @@ fun SpatialMap(
         controller.setVisible(sceneActive && !coveredByPlayer && !coveredByLyrics && !coveredByCollection)
     }
     LaunchedEffect(expansionComplete,sceneActive) { controller.expandCollection(expansionComplete&&sceneActive) }
-    LaunchedEffect(controller.entry!=null) { collectionVisible.value(controller.entry!=null) }
+    LaunchedEffect(controller.entry?.openRequested == true) { collectionVisible.value(controller.entry?.openRequested == true) }
     LaunchedEffect(controller.entry) {
         controller.entry?.let { current ->
             if(current.openRequested) collectionStateChanged.value(current.item.key,current.style)
@@ -176,6 +178,15 @@ fun SpatialMap(
     val accent=MaterialTheme.colorScheme.primary.toArgb()
     LaunchedEffect(dark,accent) { controller.renderer.setPalette(dark,accent) }
     LaunchedEffect(playingKey,playing) { controller.setPlayback(playingKey,playing) }
+    LaunchedEffect(focusRequest) {
+        val index = focusRequest?.second ?: return@LaunchedEffect
+        if (index in items.indices) controller.command(34, index)
+    }
+    LaunchedEffect(openCollectionRequest) {
+        val key = openCollectionRequest?.second ?: return@LaunchedEffect
+        val index = items.indexOfFirst { it.key == key && it.collection }
+        if (index >= 0) controller.openCollectionByIndex(index, items[index])
+    }
     val captionMeasurer=rememberTextMeasurer(cacheSize=256)
     val captionCache=remember { CaptionCache() }
     DisposableEffect(captionCache) { onDispose { captionCache.close() } }
@@ -605,6 +616,38 @@ private class MapController(context: Context,source: (String)->ByteArray?,initia
         entry=CollectionEntry(item,bounds,if(rhineScene) 1 else 2,collectionCorners(frame,cell,density,bounds),width,height)
         retainedEntry=entry
         lastTap=0;resetClock=true
+    }
+    fun openCollectionByIndex(index: Int, item: SpatialItem) {
+        val count = frame[16].toInt().coerceIn(0, DailySpatialProtocol.SLOTS)
+        var visibleCell = -1
+        for (i in 0 until count) {
+            val o = DailySpatialProtocol.HEADER + i * DailySpatialProtocol.STRIDE
+            if (frame[o].toInt() == index) {
+                visibleCell = frame[o + 7].toInt()
+                break
+            }
+        }
+        if (visibleCell >= 0) {
+            openCollection(visibleCell, item)
+            return
+        }
+        // Off-screen playlist: open via centered fade/scale morph without stale card corners.
+        entry?.let { current ->
+            if (current.item.key == item.key) {
+                current.openRequested = true
+                return
+            }
+            if (current.openRequested) return
+            resumeReturningMap()
+        }
+        actions().preload(item)
+        val fallback = androidx.compose.ui.geometry.Rect(0f, 0f, 1f, 1f)
+        val corners = listOf(fallback.topLeft, fallback.topRight, fallback.bottomRight, fallback.bottomLeft)
+        entry = CollectionEntry(item, fallback, if (rhineScene) 1 else 2, corners, 0, 0, initialProgress = 0f).apply {
+            parentRestored = true
+        }
+        retainedEntry = entry
+        lastTap = 0; resetClock = true
     }
     fun restoreCollection(item: SpatialItem,style: Int) {
         if(entry!=null) return

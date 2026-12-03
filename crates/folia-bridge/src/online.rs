@@ -364,12 +364,36 @@ impl OnlineHost {
             if !store_qr(&state, generation, &qr) {
                 return;
             }
+            let mut transient_errors = 0u32;
             loop {
                 if !current(&state, generation) {
                     return;
                 }
-                let Some(state_now) = login_request(&state, generation, 15, omni.check_login(&provider, &qr.key)).await
-                else { return };
+                let state_now = match tokio::time::timeout(Duration::from_secs(15), omni.check_login(&provider, &qr.key)).await {
+                    Ok(Ok(state_now)) => {
+                        transient_errors = 0;
+                        state_now
+                    }
+                    Ok(Err(error @ (OmniError::Http(_) | OmniError::QqSocket(_)))) if transient_errors < 20 => {
+                        transient_errors += 1;
+                        tracing::debug!(provider, transient_errors, %error, "transient login poll error, retrying");
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        continue;
+                    }
+                    Err(_) if transient_errors < 20 => {
+                        transient_errors += 1;
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        continue;
+                    }
+                    Ok(Err(error)) => {
+                        fail_login_message(&state, generation, error.to_string());
+                        return;
+                    }
+                    Err(_) => {
+                        fail_login_message(&state, generation, "sign-in request timed out".to_owned());
+                        return;
+                    }
+                };
                 if !current(&state, generation) {
                     return;
                 }

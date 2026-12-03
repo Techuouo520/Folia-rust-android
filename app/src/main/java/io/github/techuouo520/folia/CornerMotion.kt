@@ -22,7 +22,12 @@ private fun mix(a: Float, b: Float, t: Float) = a + (b - a) * t
  * motionBlurShare and live-size spring. Coordinates are dp (the source's px / density).
  * Liquid optics are deliberately separate: this class only supplies motion/geometry.
  */
-internal class CornerMotion(val bottomOrigin: Boolean = false, initiallyOpen: Boolean = false, val flight: DockFlight? = null) {
+internal class CornerMotion(
+    val bottomOrigin: Boolean = false,
+    initiallyOpen: Boolean = false,
+    val flight: DockFlight? = null,
+    private val anchorShare: Float? = null,
+) {
     // Layout-visible fields of ui_motion::Bubble. Its velocities stay in this same array on retarget.
     private val state = FloatArray(31).apply {
         this[0] = if (initiallyOpen) 1f else 0f
@@ -64,7 +69,7 @@ internal class CornerMotion(val bottomOrigin: Boolean = false, initiallyOpen: Bo
     private var rowCount = 0
     private var appearFrom = Int.MAX_VALUE
     private var right = false
-    private val rightShare get() = flight?.rightShare ?: if (right) 1f else 0f
+    private val rightShare get() = anchorShare ?: flight?.rightShare ?: if (right) 1f else 0f
 
     fun anchorX(rect: CornerRect, radius: Float) = mix(rect.left + radius, rect.right - radius, rightShare)
     private var dock = CornerRect(0f,0f,CORNER_BUTTON_DIAMETER,CORNER_BUTTON_DIAMETER)

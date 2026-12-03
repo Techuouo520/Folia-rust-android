@@ -102,8 +102,10 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         }
     }
     LaunchedEffect(playerInFront) { if(playerInFront) requested=null }
-    SideEffect {navigation.modalOpen=owner!=null && !playerInFront}
-    PinMusicBarSide(owner != null || requested != null || settingsPressed)
+    LaunchedEffect(navigation.searchOpen) { if (navigation.searchOpen) requested = null }
+    LaunchedEffect(requested) { if (requested != null) navigation.closeSearch() }
+    SideEffect {navigation.modalOpen=(owner!=null && !playerInFront) || navigation.searchOpen}
+    PinMusicBarSide(owner != null || requested != null || settingsPressed || navigation.searchOpen)
     BackHandler(owner!=null && !playerInFront){requested=null}
     CompositionLocalProvider(LocalCornerNavigation provides navigation) {
       Box(Modifier.fillMaxSize()) {
@@ -174,11 +176,39 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         }
         // The moving card physically occludes the corners. Only its uncovered surroundings
         // swallow new touches during travel. At rest the corner sheets can cover the mini bar.
-        Box(Modifier.fillMaxSize().zIndex(if(playerInFront) 3f else 0f)) {
+        Box(Modifier.fillMaxSize().zIndex(if(playerInFront || navigation.queueOpen) 3f else 0f)) {
             if(playerInFront) Box(Modifier.fillMaxSize().pointerInput(Unit) {
                 awaitPointerEventScope { while(true) awaitPointerEvent().changes.forEach { it.consume() } }
             })
             player()
+        }
+        // One unified search bubble: rests as the top-center home pill at zIndex 0,
+        // and elevates above all corner capsules while morphing open or closed.
+        val searchSession = if (navigation.searchOpen) navigation.searchSession else (navigation.searchSession ?: navigation.homeSearchSession)
+        val showHomePill = navigation.homeSearchSession != null && !navigation.expanded && !navigation.insideAlbum
+        if (searchSession != null && (showHomePill || navigation.searchOpen || navigation.searchProgress > 0.001f)) {
+            val activeSearch = if (navigation.searchOpen) (navigation.searchSession ?: searchSession) else searchSession
+            val searchElevated = navigation.searchOpen || navigation.searchProgress > 0.001f
+            Box(Modifier.fillMaxSize().zIndex(if (searchElevated) 4f else 0f)) {
+                SpatialSearchBubble(
+                    open = navigation.searchOpen,
+                    showRestingPill = showHomePill,
+                    bridge = bridge,
+                    items = activeSearch.items,
+                    playingKey = activeSearch.playingKey,
+                    scopeTitle = activeSearch.scopeTitle,
+                    dark = dark,
+                    backdrop = frost,
+                    onOpenHome = {
+                        navigation.homeSearchSession?.let { navigation.openSearch(it) }
+                    },
+                    onDismiss = { navigation.closeSearch() },
+                    onProgress = { navigation.searchProgress = it },
+                    onJumpToIndex = activeSearch.onJumpToIndex,
+                    onActivateItem = activeSearch.onActivateItem,
+                    onPlayOnline = activeSearch.onPlayOnline,
+                )
+            }
         }
       }
     }

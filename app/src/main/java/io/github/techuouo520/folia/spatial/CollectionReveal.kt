@@ -166,16 +166,21 @@ internal fun CollectionReveal(entry: CollectionEntry, active: Boolean, dark: Boo
             }
             world.record {this@drawWithContent.drawContent()}
             if(!active || p<=0f) return@drawWithContent
-            // Fall back to a centered scale/fade when the viewport rotated or recreated after open.
+            // Fall back to a smooth rounded-card zoom when the viewport rotated or opened off-screen.
             if(!entry.matchesViewport(size.width,size.height) || parentWorld.isReleased) {
-                val s=0.88f+0.12f*p
+                val s=0.78f+0.22f*p
+                val r=(28.dp.toPx()*(1f-p)).coerceAtLeast(0f)
+                clip.reset()
+                clip.addRoundRect(RoundRect(Rect(0f,0f,size.width,size.height),CornerRadius(r)))
                 world.alpha=p
                 withTransform({
                     translate(size.width*(1f-s)*0.5f,size.height*(1f-s)*0.5f)
                     scale(s,s,Offset.Zero)
                 }) {
-                    drawRect(ground)
-                    drawLayer(world)
+                    clipPath(clip) {
+                        drawRect(ground)
+                        drawLayer(world)
+                    }
                 }
                 return@drawWithContent
             }

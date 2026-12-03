@@ -245,6 +245,37 @@ impl Playback {
         Ok(())
     }
 
+    // Remove a single queued item without interrupting playback unless the active track is removed.
+    fn remove_queue_item(&mut self, index: i32) -> Result<(), BridgeError> {
+        let mut queued = self.queue.items().to_vec();
+        let target = queue_index(index, queued.len())?;
+        let current = self.queue.current_index();
+        queued.remove(target);
+        if queued.is_empty() {
+            return self.clear_queue();
+        }
+        let removing_current = current == Some(target);
+        let next_index = match current {
+            Some(cur) if cur == target => target.min(queued.len() - 1),
+            Some(cur) if cur > target => cur - 1,
+            Some(cur) => cur,
+            None => usize::MAX,
+        };
+        self.queue.replace(queued, next_index);
+        self.generation = self.generation.wrapping_add(1);
+        self.save(true);
+        self.refresh_prefetch();
+        if removing_current {
+            self.restored = false;
+            self.position_on_load = 0.0;
+            if self.want_play || self.loading {
+                return self.start_current();
+            }
+            return self.stop();
+        }
+        Ok(())
+    }
+
     fn dispatch(&mut self, command: Command) {
         match command {
             Command::PlayAll { tracks, start, reply } => reply_send(reply, self.play_all(tracks, start)),
@@ -266,6 +297,7 @@ impl Playback {
             Command::SetRepeat { mode, reply } => reply_send(reply, self.set_repeat(mode)),
             Command::CycleRepeat(reply) => reply_send(reply, Ok(self.cycle_repeat())),
             Command::EnqueueNext { tracks, reply } => reply_send(reply, self.enqueue_next(tracks)),
+            Command::RemoveQueueItem { index, reply } => reply_send(reply, self.remove_queue_item(index)),
             Command::Queue(reply) => reply_send(reply, Ok(self.queue_tracks())),
             Command::PlayTracks { tracks, start, reply } => reply_send(reply, self.play_all(tracks, start)),
             Command::SetQuality { quality, reply } => reply_send(reply, self.set_quality(quality)),
@@ -868,6 +900,7 @@ impl Playback {
 
 enum Command {
     EnqueueNext { tracks: Vec<LibraryTrack>, reply: Sender<Result<(), BridgeError>> },
+    RemoveQueueItem { index: i32, reply: Sender<Result<(), BridgeError>> },
     PlayAll { tracks: Vec<LibraryTrack>, start: i32, reply: Sender<Result<(), BridgeError>> },
     Play(Sender<Result<(), BridgeError>>),
     Pause(Sender<Result<(), BridgeError>>),
@@ -1010,6 +1043,10 @@ impl PlaybackHost {
 
     pub(crate) fn enqueue_next(&self, tracks: Vec<LibraryTrack>) -> Result<(), BridgeError> {
         self.roundtrip(|reply| Command::EnqueueNext { tracks, reply })
+    }
+
+    pub(crate) fn remove_queue_item(&self, index: i32) -> Result<(), BridgeError> {
+        self.roundtrip(|reply| Command::RemoveQueueItem { index, reply })
     }
 
     pub(crate) fn queue(&self) -> Result<Vec<LibraryTrack>, BridgeError> {

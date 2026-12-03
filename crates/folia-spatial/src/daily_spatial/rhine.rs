@@ -198,6 +198,7 @@ impl Rhine{
     if self.world_signature[0]==u32::MAX{self.center_on(cell);self.pan_x.jump(self.pan_x.target);self.pan_z.jump(self.pan_z.target);self.framing.jump(PEAK);self.view_lift=PEAK;self.view_lift_velocity=0.;}else{self.framing.target=PEAK;if self.common.action_phase==0{self.follow_playback(cell);}}
    }self.resume_playback_follow();self.sync_wave();self.world_dirty=true;}}
    14=>{let Some(song)=self.common.playing_song else{return false};let cell=self.common.playing.unwrap_or_else(||self.nearest_song(song));self.browsing=false;self.follow_pending=false;self.manual_view=false;self.browse_wave.retarget(None);self.center_on(cell);self.framing.target=PEAK;}
+   34=>{if index<0||(index as usize)>=self.common.count{return false}let cell=self.nearest_song(index as usize);self.browsing=false;self.follow_pending=false;self.manual_view=false;self.browse_wave.retarget(None);self.center_on(cell);self.framing.target=PEAK;}
    3=>{self.common.mode.target=if index!=0{1.}else{0.};if index==0{self.browsing=false;self.clear_context();self.pending=None;self.close();}else if let Some(cell)=self.common.playing{self.framing.target=PEAK;self.follow_playback(cell);}self.sync_wave();}
    8=>{self.cancel_transient();self.common.mode.jump(0.);}
    7=>{self.common.header=a.max(0.);self.common.scroll=b.max(0.);}

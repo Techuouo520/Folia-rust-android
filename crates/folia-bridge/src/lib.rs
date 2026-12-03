@@ -430,6 +430,10 @@ impl FoliaBridge {
         self.playback.enqueue_next(tracks)
     }
 
+    pub fn remove_queue_item(&self, index: i32) -> Result<(), BridgeError> {
+        self.playback.remove_queue_item(index)
+    }
+
     pub fn queue(&self) -> Result<Vec<LibraryTrack>, BridgeError> {
         self.playback.queue()
     }

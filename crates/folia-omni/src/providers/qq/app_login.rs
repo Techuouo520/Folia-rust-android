@@ -19,6 +19,7 @@ use crate::{LoginState, OmniError};
 
 const MAX_PACKET: u32 = 64 * 1024;
 const HANDSHAKE: Duration = Duration::from_secs(20);
+const RECONNECT: Duration = Duration::from_secs(8);
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
 pub enum Poll {
@@ -27,7 +28,8 @@ pub enum Poll {
 }
 
 pub struct Session {
-    connection: Connection,
+    id: String,
+    connection: Option<Connection>,
     topic: String,
     expires: Instant,
     ping_at: Instant,
@@ -37,27 +39,45 @@ pub struct Session {
 
 impl Session {
     pub async fn open(id: &str, expires: Instant) -> Result<Self, OmniError> {
-        tokio::time::timeout(HANDSHAKE, Self::subscribe(id, expires))
-            .await
-            .map_err(|_| OmniError::Response("QQ sign-in subscription timed out".into()))?
+        let mut attempt = 0;
+        loop {
+            let result = tokio::time::timeout(HANDSHAKE, Self::subscribe(id, expires))
+                .await
+                .map_err(|_| OmniError::Response("QQ sign-in subscription timed out".into()));
+            match result {
+                Ok(Ok(session)) => return Ok(session),
+                Ok(Err(err)) if attempt == 0 && is_transient_disconnect(&err) => {
+                    attempt += 1;
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+                Ok(Err(err)) => return Err(err),
+                Err(err) => return Err(err),
+            }
+        }
     }
 
     async fn subscribe(id: &str, expires: Instant) -> Result<Self, OmniError> {
-        let connection = Connection::open(id).await?;
         let topic = format!("management.qrcode_login/{id}");
         let mut session = Self {
-            connection,
+            id: id.to_owned(),
+            connection: None,
             topic,
             expires,
             ping_at: Instant::now(),
             state: LoginState::Waiting,
             authorization: None,
         };
-        session
-            .connection
+        session.reconnect().await?;
+        Ok(session)
+    }
+
+    // Re-open the MQTT/WSS channel and re-subscribe to the same QR topic (Android aborts sockets when backgrounded).
+    async fn reconnect(&mut self) -> Result<(), OmniError> {
+        let mut connection = Connection::open(&self.id).await?;
+        connection
             .send(Packet::Subscribe(Subscribe {
                 pkid: 1,
-                filters: vec![Filter::new(&session.topic, QoS::AtMostOnce)],
+                filters: vec![Filter::new(&self.topic, QoS::AtMostOnce)],
                 properties: Some(SubscribeProperties {
                     user_properties: vec![
                         ("authorization".into(), "tmelogin".into()),
@@ -68,14 +88,16 @@ impl Session {
             }))
             .await?;
         loop {
-            match session.connection.next().await? {
+            match connection.next().await? {
                 Packet::SubAck(ack)
                     if ack.pkid == 1 && ack.return_codes == [SubscribeReasonCode::Success(QoS::AtMostOnce)] =>
                 {
-                    return Ok(session);
+                    self.connection = Some(connection);
+                    self.ping_at = Instant::now();
+                    return Ok(());
                 }
                 Packet::SubAck(_) => return Err(OmniError::Response("QQ sign-in subscription rejected".into())),
-                Packet::Publish(event) => session.accept(event).await?,
+                Packet::Publish(event) => self.accept_on(&mut connection, event).await?,
                 Packet::Disconnect(_) => return Err(OmniError::Response("QQ sign-in connection closed".into())),
                 _ => {}
             }
@@ -89,33 +111,86 @@ impl Session {
         if let Some(payload) = &self.authorization {
             return Ok(Poll::Authorized(payload.clone()));
         }
+        if self.connection.is_none() {
+            match tokio::time::timeout(RECONNECT, self.reconnect()).await {
+                Ok(Ok(())) => {
+                    if let Some(payload) = &self.authorization {
+                        return Ok(Poll::Authorized(payload.clone()));
+                    }
+                }
+                Ok(Err(err)) if is_transient_disconnect(&err) => {
+                    return Ok(Poll::Status(self.state.clone()));
+                }
+                Err(_) => {
+                    return Ok(Poll::Status(self.state.clone()));
+                }
+                Ok(Err(err)) => return Err(err),
+            }
+        }
         if self.ping_at.elapsed() >= Duration::from_secs(30) {
-            self.connection.send(Packet::PingReq(PingReq)).await?;
-            self.ping_at = Instant::now();
+            let send_result = match self.connection.as_mut() {
+                Some(connection) => connection.send(Packet::PingReq(PingReq)).await,
+                None => return Ok(Poll::Status(self.state.clone())),
+            };
+            match send_result {
+                Ok(()) => self.ping_at = Instant::now(),
+                Err(err) if is_transient_disconnect(&err) => {
+                    self.connection = None;
+                    return Ok(Poll::Status(self.state.clone()));
+                }
+                Err(err) => return Err(err),
+            }
         }
         let until = tokio::time::Instant::now() + Duration::from_secs(1);
-        while let Ok(packet) = tokio::time::timeout_at(until, self.connection.next()).await {
-            match packet? {
-                Packet::Publish(event) => {
-                    self.accept(event).await?;
+        loop {
+            let next_result = {
+                let Some(connection) = self.connection.as_mut() else {
+                    break;
+                };
+                tokio::time::timeout_at(until, connection.next()).await
+            };
+            let Ok(packet) = next_result else {
+                break;
+            };
+            match packet {
+                Ok(Packet::Publish(event)) => {
+                    if let Some(mut connection) = self.connection.take() {
+                        let accept_result = self.accept_on(&mut connection, event).await;
+                        self.connection = Some(connection);
+                        if let Err(err) = accept_result {
+                            if is_transient_disconnect(&err) {
+                                self.connection = None;
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                    }
                     if let Some(payload) = &self.authorization {
                         return Ok(Poll::Authorized(payload.clone()));
                     }
                     return Ok(Poll::Status(self.state.clone()));
                 }
-                Packet::Disconnect(_) => return Err(OmniError::Response("QQ sign-in connection closed".into())),
-                _ => {}
+                Ok(Packet::Disconnect(_)) => {
+                    self.connection = None;
+                    return Ok(Poll::Status(self.state.clone()));
+                }
+                Ok(_) => {}
+                Err(err) if is_transient_disconnect(&err) => {
+                    self.connection = None;
+                    return Ok(Poll::Status(self.state.clone()));
+                }
+                Err(err) => return Err(err),
             }
         }
         Ok(Poll::Status(self.state.clone()))
     }
 
-    async fn accept(&mut self, event: Publish) -> Result<(), OmniError> {
+    async fn accept_on(&mut self, connection: &mut Connection, event: Publish) -> Result<(), OmniError> {
         if event.topic.as_ref() != self.topic.as_bytes() {
             return Err(OmniError::Response("QQ sign-in event topic differs".into()));
         }
         match event.qos {
-            QoS::AtLeastOnce => self.connection.send(Packet::PubAck(PubAck::new(event.pkid, None))).await?,
+            QoS::AtLeastOnce => connection.send(Packet::PubAck(PubAck::new(event.pkid, None))).await?,
             QoS::ExactlyOnce => return Err(OmniError::Response("QQ sign-in event QoS differs".into())),
             QoS::AtMostOnce => {}
         }
@@ -134,6 +209,16 @@ impl Session {
             _ => {}
         }
         Ok(())
+    }
+}
+
+fn is_transient_disconnect(error: &OmniError) -> bool {
+    match error {
+        OmniError::QqSocket(_) => true,
+        OmniError::Response(msg) => {
+            msg.contains("connection closed") || msg.contains("connection ended") || msg.contains("send timed out")
+        }
+        _ => false,
     }
 }
 

@@ -129,12 +129,16 @@ internal fun MusicBarBubble(
     val openIntent by rememberUpdatedState(opened)
     val dockIntent by rememberUpdatedState(dockLeft)
     var pressed by remember { mutableStateOf(false) }
+    var queueOpen by remember { mutableStateOf(false) }
     var interaction by remember { mutableIntStateOf(0) }
     var geometry by remember { mutableIntStateOf(0) }
     val travelling by remember { derivedStateOf { frame.intValue; !motion.docked } }
     val active = opened || travelling
     val lyricsHeld = lyrics.entry != null
-    PinMusicBarSide(lyricsHeld || reflowing)
+    LaunchedEffect(expanded) { if (!expanded) queueOpen = false }
+    SideEffect { navigation?.queueOpen = queueOpen && expanded && !reflowing }
+    DisposableEffect(navigation) { onDispose { navigation?.queueOpen = false } }
+    PinMusicBarSide(lyricsHeld || reflowing || queueOpen)
     // Wake against the last intent actually stepped, including A → B → A between frames.
     LaunchedEffect(motion) {
         fun intent() = BubbleIntent(openIntent, dockIntent, pressed, geometry, gate?.pinned == true)
@@ -198,8 +202,24 @@ internal fun MusicBarBubble(
     DisposableEffect(clearance, navigation) { onDispose {
         clearance?.panel=Rect.Zero
     } }
-    BackHandler(expanded && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
+    BackHandler(expanded && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
     Box(Modifier.fillMaxSize()) {
+        val queueAnchorBottom = pose.bottom - bodyHeight - SeekHeight.value - SeekGap.value - 8f
+        val queueMaxHeight = (queueAnchorBottom - viewport.top - 12f).coerceAtLeast(180f)
+        PlaybackQueueOverlay(
+            open = queueOpen && expanded && !reflowing,
+            bridge = bridge,
+            playback = playback,
+            frost = frost,
+            leftDp = pose.left,
+            bottomDp = queueAnchorBottom,
+            widthDp = pose.width,
+            maxHeightDp = queueMaxHeight,
+            onDismiss = { queueOpen = false; interaction++ },
+            onPlayIndex = { idx -> interaction++; action { bridge.playIndex(idx) } },
+            onRemoveIndex = { idx -> interaction++; action { bridge.removeQueueItem(idx) } },
+            onCycleRepeat = { interaction++; action { bridge.cycleRepeat() } },
+        )
         val panelWidth = pose.width.dp
         CornerBubble(
             modifier = Modifier.absoluteOffset {
@@ -224,12 +244,14 @@ internal fun MusicBarBubble(
             }
             BubblePlayerPanel(
                 playback, cover, motion, frame, opened, lyrics, fusion, coverFrost, canFold = !lyricsHeld && !reflowing,
-                onFold = { if (!lyricsHeld && !reflowing) onExpanded(false) },
+                queueOpen = queueOpen,
+                onToggleQueue = { interaction++; queueOpen = !queueOpen },
+                onFold = { if (!lyricsHeld && !reflowing) { queueOpen = false; onExpanded(false) } },
                 onPrevious = { interaction++; action { bridge.previous() } },
                 onToggle = { interaction++; onToggle() },
                 onNext = { interaction++; action { bridge.next() } },
                 lyricsLabel = bridge.t("localMusic.lyrics"), previewText = previewText, hasIssue = issueText != null,
-                modifier = Modifier.musicBarIdleTimeout(expanded && !reflowing && !lyricsHeld && !pressed && !seekHeld && !playback.loading, interaction) { onExpanded(false) }
+                modifier = Modifier.musicBarIdleTimeout(expanded && !queueOpen && !reflowing && !lyricsHeld && !pressed && !seekHeld && !playback.loading, interaction) { onExpanded(false) }
                     .then(recover),
             )
         }
@@ -273,6 +295,7 @@ private fun RecordSleeve() {
 @Composable
 private fun BubblePlayerPanel(
     playback: PlaybackSnapshot, cover: ImageBitmap?, motion: CornerMotion, frame: State<Int>, enabled: Boolean, lyrics: BubbleLyricsState, fusion: State<Float>, coverFrost: FrostBackdrop, canFold: Boolean,
+    queueOpen: Boolean, onToggleQueue: () -> Unit,
     onFold: () -> Unit, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, modifier: Modifier,
     lyricsLabel: String, previewText: String, hasIssue: Boolean,
 ) {
@@ -311,12 +334,27 @@ private fun BubblePlayerPanel(
                 }
             }
         }
-        Column(Modifier.graphicsLayer { alpha=1f-fusion.value; clip=true }, verticalArrangement = Arrangement.Center) {
-            Text(playback.title.ifBlank { "暂无播放" }, color = colors.onSurface,
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (credits.isNotEmpty()) Text(credits, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            Modifier.graphicsLayer { alpha=1f-fusion.value; clip=true },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
+                Text(playback.title.ifBlank { "暂无播放" }, color = colors.onSurface,
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (credits.isNotEmpty()) Text(credits, color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Box(
+                Modifier.size(36.dp)
+                    .clip(CircleShape)
+                    .background(if (queueOpen) colors.primary.copy(alpha = 0.16f) else colors.onSurface.copy(alpha = 0.06f))
+                    .clickable(enabled = enabled && fusion.value < .5f, role = Role.Button, onClickLabel = "播放队列", onClick = onToggleQueue),
+                contentAlignment = Alignment.Center,
+            ) {
+                QueueGlyph(if (queueOpen) colors.primary else colors.onSurfaceVariant, Modifier.size(18.dp))
+            }
         }
         HandedTransportRow(motion, frame, fusion, preview = { clip ->
             Text(previewText, clip
