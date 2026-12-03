@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -18,8 +19,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.techuouo520.folia.bridge.UpdateChannel
 import io.github.techuouo520.folia.bridge.UpdatePhase
 import io.github.techuouo520.folia.bridge.UpdateSnapshot
 import io.github.techuouo520.folia.bridge.UpdateSource
@@ -38,6 +44,9 @@ internal fun AboutSettingsSection(
     updater: UpdateManager,
     dark: Boolean,
     interactive: Boolean,
+    channelMenuOpen: Boolean,
+    onOpenChannelMenu: () -> Unit,
+    onDismissChannelMenu: () -> Unit,
     sourceMenuOpen: Boolean,
     onOpenSourceMenu: () -> Unit,
     onDismissSourceMenu: () -> Unit,
@@ -47,7 +56,7 @@ internal fun AboutSettingsSection(
     val accent = MaterialTheme.colorScheme.primary
     var snapshot by remember { mutableStateOf(updater.snapshot()) }
 
-    LaunchedEffect(interactive) {
+    LaunchedEffect(interactive, updater.channel) {
         while (isActive) {
             snapshot = updater.snapshot()
             val delayMs = when (snapshot.phase) {
@@ -61,6 +70,8 @@ internal fun AboutSettingsSection(
 
     val skipped = updater.isSkippedForCurrentView(snapshot)
     val effectivePhase = if (skipped) UpdatePhase.UP_TO_DATE else snapshot.phase
+    val channelId = if (updater.channel == UpdateChannel.BETA) "beta" else "stable"
+    val channelOptions = remember { listOf("stable" to "正式版", "beta" to "内测版") }
     val sourceId = if (updater.source == UpdateSource.GITHUB) "github" else "official"
     val sourceOptions = remember { listOf("official" to "官方服务器", "github" to "GitHub Releases") }
 
@@ -70,6 +81,9 @@ internal fun AboutSettingsSection(
                 WindowText("Folia-rust v${updater.currentVersion}", ink, 16, FontWeight.SemiBold, lineHeight = 22)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     InfoBadge(updater.platformTargetLabel, accent, accent.copy(alpha = 0.13f))
+                    if (updater.channel == UpdateChannel.BETA) {
+                        InfoBadge("内测版", accent, accent.copy(alpha = 0.13f))
+                    }
                     InfoBadge("AGPL-3.0-only", ink.copy(alpha = 0.72f), ink.copy(alpha = 0.08f))
                 }
 
@@ -125,16 +139,47 @@ internal fun AboutSettingsSection(
 
         WindowGroup("更新选项", dark) {
             SettingsDropdownRow(
-                title = "更新源",
-                value = sourceId,
-                options = sourceOptions,
+                title = "更新频道",
+                value = channelId,
+                options = channelOptions,
                 dark = dark,
-                expanded = sourceMenuOpen && interactive,
-                onOpen = onOpenSourceMenu,
-                onDismiss = onDismissSourceMenu,
+                expanded = channelMenuOpen && interactive,
+                onOpen = onOpenChannelMenu,
+                onDismiss = onDismissChannelMenu,
             ) { id ->
-                updater.setUpdateSource(if (id == "github") UpdateSource.GITHUB else UpdateSource.OFFICIAL)
-                onDismissSourceMenu()
+                val next = if (id == "beta") UpdateChannel.BETA else UpdateChannel.STABLE
+                updater.setUpdateChannel(next)
+                snapshot = updater.snapshot()
+                if (next == UpdateChannel.BETA) {
+                    onDismissSourceMenu()
+                }
+                onDismissChannelMenu()
+            }
+            val channelHint = if (updater.channel == UpdateChannel.BETA) {
+                "内测版仅提供 arm64-v8a 安装包，通过官方服务器获取"
+            } else {
+                "内测版仅提供 arm64-v8a 安装包"
+            }
+            WindowText(
+                text = channelHint,
+                color = ink.copy(alpha = 0.56f),
+                size = 11,
+                lineHeight = 16,
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+            if (updater.channel == UpdateChannel.STABLE) {
+                SettingsDropdownRow(
+                    title = "更新源",
+                    value = sourceId,
+                    options = sourceOptions,
+                    dark = dark,
+                    expanded = sourceMenuOpen && interactive,
+                    onOpen = onOpenSourceMenu,
+                    onDismiss = onDismissSourceMenu,
+                ) { id ->
+                    updater.setUpdateSource(if (id == "github") UpdateSource.GITHUB else UpdateSource.OFFICIAL)
+                    onDismissSourceMenu()
+                }
             }
             AboutToggleRow(
                 title = "启动时自动检查更新",
@@ -153,6 +198,110 @@ internal fun AboutSettingsSection(
             CreditRow("安卓端", "Folia-rust-android", ink) { updater.openExternalUrl(context, FOLIA_ANDROID_URL) }
             CreditRow("开源协议", "AGPL-3.0-only", ink)
             CreditRow("项目主页", FOLIA_HOMEPAGE_URL, ink, accent) { updater.openExternalUrl(context, FOLIA_HOMEPAGE_URL) }
+        }
+    }
+}
+
+@Composable
+internal fun AdvancedSettingsSection(
+    updater: UpdateManager,
+    dark: Boolean,
+    interactive: Boolean,
+) {
+    val context = LocalContext.current
+    val ink = sceneInk(dark)
+    val accent = MaterialTheme.colorScheme.primary
+    var logStats by remember { mutableStateOf(updater.diagnosticLogStats()) }
+    var logNotice by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(interactive) {
+        while (isActive) {
+            logStats = updater.diagnosticLogStats()
+            delay(if (logStats.enabled) 500L else 1200L)
+        }
+    }
+
+    val logBytes = logStats.sizeBytes.toLong()
+    val previewBg = if (dark) Color.Black.copy(alpha = 0.24f) else ink.copy(alpha = 0.05f)
+
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        WindowGroup("诊断日志", dark) {
+            AboutToggleRow(
+                title = "记录运行日志",
+                detail = "记录登录、歌单、歌词、播放与更新过程",
+                checked = logStats.enabled,
+                dark = dark,
+            ) { enabled ->
+                updater.setDiagnosticLogging(enabled)
+                logStats = updater.diagnosticLogStats()
+                logNotice = null
+            }
+            val summary = if (logBytes > 0L) {
+                "已记录 ${logStats.lineCount} 行 · ${formatBytes(logBytes)}"
+            } else if (logStats.enabled) {
+                "已开启，等待写入日志"
+            } else {
+                "未开启，开启后可导出用于排查问题"
+            }
+            WindowText(
+                text = summary,
+                color = ink.copy(alpha = 0.56f),
+                size = 12,
+                lineHeight = 18,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+            if (logStats.recentLines.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(previewBg)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    logStats.recentLines.forEach { line ->
+                        BasicText(
+                            text = line,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(
+                                color = ink.copy(alpha = 0.76f),
+                                fontSize = 10.5.sp,
+                                lineHeight = 14.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (!logNotice.isNullOrBlank()) {
+                WindowText(
+                    text = logNotice!!,
+                    color = MaterialTheme.colorScheme.error,
+                    size = 12,
+                    lineHeight = 18,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ActionPill("导出日志", Color.White, accent, enabled = interactive) {
+                    logNotice = updater.exportDiagnosticLog(context)
+                    logStats = updater.diagnosticLogStats()
+                }
+                ActionPill(
+                    "清空日志",
+                    ink.copy(alpha = 0.78f),
+                    ink.copy(alpha = 0.08f),
+                    enabled = interactive && logBytes > 0L,
+                ) {
+                    updater.clearDiagnosticLog()
+                    logStats = updater.diagnosticLogStats()
+                    logNotice = null
+                }
+            }
         }
     }
 }

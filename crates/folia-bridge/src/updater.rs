@@ -14,6 +14,7 @@ use ring::signature::{ED25519, UnparsedPublicKey};
 use serde::Deserialize;
 
 pub const OFFICIAL_MANIFEST_URL: &str = "https://update.folia-rust.techuouo.com/android/stable/latest.json";
+pub const OFFICIAL_BETA_MANIFEST_URL: &str = "https://update.folia-rust.techuouo.com/android/beta/latest.json";
 pub const GITHUB_MANIFEST_URL: &str =
     "https://github.com/Techuouo520/Folia-rust-android/releases/latest/download/latest.json";
 
@@ -32,6 +33,12 @@ pub const PUBLIC_KEY: [u8; 32] = [
 pub enum UpdateSource {
     Official,
     Github,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum UpdateChannel {
+    Stable,
+    Beta,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -99,16 +106,17 @@ pub struct TargetArtifact {
     pub size: u64,
 }
 
-pub fn manifest_url_for(source: UpdateSource) -> String {
+pub fn manifest_url_for(source: UpdateSource, channel: UpdateChannel) -> String {
     if cfg!(debug_assertions)
         && let Ok(url) = std::env::var("FOLIA_UPDATE_URL")
         && !url.trim().is_empty()
     {
         return url;
     }
-    match source {
-        UpdateSource::Official => OFFICIAL_MANIFEST_URL.to_owned(),
-        UpdateSource::Github => GITHUB_MANIFEST_URL.to_owned(),
+    match (source, channel) {
+        (UpdateSource::Official, UpdateChannel::Stable) => OFFICIAL_MANIFEST_URL.to_owned(),
+        (UpdateSource::Github, UpdateChannel::Stable) => GITHUB_MANIFEST_URL.to_owned(),
+        (_, UpdateChannel::Beta) => OFFICIAL_BETA_MANIFEST_URL.to_owned(),
     }
 }
 
@@ -120,11 +128,66 @@ pub fn check_https_url(url: &str) -> Result<(), String> {
     }
 }
 
-pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreIdent {
+    Numeric(u64),
+    AlphaNum(String),
+}
+
+impl Ord for PreIdent {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        match (self, other) {
+            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
+            (Self::Numeric(_), Self::AlphaNum(_)) => std::cmp::Ordering::Less,
+            (Self::AlphaNum(_), Self::Numeric(_)) => std::cmp::Ordering::Greater,
+            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
+        }
+    }
+}
+
+impl PartialOrd for PreIdent {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemVer {
+    pub major: u64,
+    pub minor: u64,
+    pub patch: u64,
+    pub pre: Vec<PreIdent>,
+}
+
+impl Ord for SemVer {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        (self.major, self.minor, self.patch).cmp(&(other.major, other.minor, other.patch)).then_with(|| {
+            match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            }
+        })
+    }
+}
+
+impl PartialOrd for SemVer {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub fn parse_semver(raw: &str) -> Option<SemVer> {
     let trimmed = raw.trim().trim_start_matches('v');
-    let (core, pre) = match trimmed.split_once('-') {
-        Some((c, p)) => (c, !p.is_empty()),
-        None => (trimmed, false),
+    let without_build = match trimmed.split_once('+') {
+        Some((head, build)) if !build.is_empty() => head,
+        Some(_) => return None,
+        None => trimmed,
+    };
+    let (core, pre_str) = match without_build.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (without_build, None),
     };
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
@@ -133,10 +196,26 @@ pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64, bool)> {
     if parts.next().is_some() {
         return None;
     }
-    Some((major, minor, patch, !pre))
+    let mut pre = Vec::new();
+    if let Some(p) = pre_str {
+        if p.is_empty() {
+            return None;
+        }
+        for seg in p.split('.') {
+            if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                return None;
+            }
+            if seg.bytes().all(|b| b.is_ascii_digit()) {
+                pre.push(PreIdent::Numeric(seg.parse().ok()?));
+            } else {
+                pre.push(PreIdent::AlphaNum(seg.to_owned()));
+            }
+        }
+    }
+    Some(SemVer { major, minor, patch, pre })
 }
 
-/// Returns true when candidate is strictly newer than current under SemVer ordering.
+/// Returns true when candidate is strictly newer than current under SemVer 2.0 ordering.
 pub fn is_newer(current: &str, candidate: &str) -> bool {
     let (Some(cur), Some(cand)) = (parse_semver(current), parse_semver(candidate)) else {
         return false;
@@ -623,7 +702,23 @@ impl UpdateHost {
         cleanup_old_updates(&self.cache_dir, current_version);
     }
 
-    pub(crate) fn begin_check(&self, source: UpdateSource, current_version: String, abi: String, locale: String) {
+    pub(crate) fn reset(&self) {
+        let mut guard = self.state.lock();
+        guard.generation = guard.generation.wrapping_add(1);
+        if let Some(prev) = guard.task.take() {
+            prev.abort();
+        }
+        guard.snapshot = UpdateSnapshot::default();
+    }
+
+    pub(crate) fn begin_check(
+        &self,
+        source: UpdateSource,
+        channel: UpdateChannel,
+        current_version: String,
+        abi: String,
+        locale: String,
+    ) {
         let mut guard = self.state.lock();
         guard.generation = guard.generation.wrapping_add(1);
         if let Some(prev) = guard.task.take() {
@@ -634,7 +729,8 @@ impl UpdateHost {
         let generation = guard.generation;
         let state = Arc::clone(&self.state);
         let cache_dir = self.cache_dir.clone();
-        let url = manifest_url_for(source);
+        let url = manifest_url_for(source, channel);
+        tracing::info!(?source, ?channel, %url, %current_version, %abi, "update check started");
         let task = self.runtime.spawn(async move {
             let result = check_remote(&url, &current_version, &abi, &locale, &cache_dir).await;
             let mut guard = state.lock();
@@ -642,11 +738,16 @@ impl UpdateHost {
                 return;
             }
             match result {
-                Ok(Some(snapshot)) => guard.snapshot = snapshot,
+                Ok(Some(snapshot)) => {
+                    tracing::info!(version = %snapshot.version, target = %snapshot.target_id, "update available");
+                    guard.snapshot = snapshot;
+                }
                 Ok(None) => {
+                    tracing::info!("update check finished: up to date");
                     guard.snapshot = UpdateSnapshot { phase: UpdatePhase::UpToDate, ..UpdateSnapshot::default() };
                 }
                 Err(error) => {
+                    tracing::warn!(%error, "update check failed");
                     guard.snapshot = UpdateSnapshot { phase: UpdatePhase::Error, error, ..UpdateSnapshot::default() };
                 }
             }

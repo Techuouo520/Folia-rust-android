@@ -214,6 +214,13 @@ impl OnlineHost {
             let omni = omni.clone();
             let sources_ready = sources_ready.clone();
             handle.block_on(async move {
+                tracing::info!(
+                    track_id = track.id,
+                    title = %track.title,
+                    ?quality,
+                    provider = track.online.as_ref().map(|o| o.provider.as_str()).unwrap_or("local"),
+                    "online audio fetch started"
+                );
                 let result = tokio::select! {
                     biased;
                     () = audio_cancelled(&cancelled) => Err(AudioFailure::Cancelled),
@@ -222,6 +229,19 @@ impl OnlineHost {
                         omni.prepare_track_audio_after(&track, quality, &failed).await.map_err(audio_failure)
                     } => result,
                 };
+                match &result {
+                    Ok(_) => tracing::info!(track_id = track.id, "online audio ready"),
+                    Err(AudioFailure::Cancelled) => tracing::debug!(track_id = track.id, "online audio cancelled"),
+                    Err(AudioFailure::SubscriptionRequired) => {
+                        tracing::warn!(track_id = track.id, "online audio subscription required");
+                    }
+                    Err(AudioFailure::CustomSourceUnavailable) => {
+                        tracing::warn!(track_id = track.id, "online audio custom source unavailable");
+                    }
+                    Err(AudioFailure::Other(msg)) => {
+                        tracing::warn!(track_id = track.id, %msg, "online audio fetch failed");
+                    }
+                }
                 if cancelled.load(Ordering::Acquire) { Err(AudioFailure::Cancelled) } else { result }
             })
         })
@@ -275,11 +295,33 @@ impl OnlineHost {
         Arc::new(move |provider: &str, song: &str| {
             let omni = omni.clone();
             let song = OnlineId { provider: provider.to_owned(), id: song.to_owned() };
+            tracing::info!(provider = %song.provider, song_id = %song.id, "online lyrics fetch started");
             handle.block_on(async move {
-                tokio::time::timeout(std::time::Duration::from_secs(30), omni.lyrics(&song))
+                let res = tokio::time::timeout(std::time::Duration::from_secs(30), omni.lyrics(&song))
                     .await
-                    .map_err(|_| "lyrics request timed out".to_owned())?
-                    .map_err(|error| error.to_string())
+                    .map_err(|_| "lyrics request timed out".to_owned())
+                    .and_then(|inner| inner.map_err(|error| error.to_string()));
+                match &res {
+                    Ok(Some(lyrics)) => tracing::info!(
+                        provider = %song.provider,
+                        song_id = %song.id,
+                        lines = lyrics.lines.len(),
+                        word_timed = lyrics.word_timed,
+                        "online lyrics fetched"
+                    ),
+                    Ok(None) => tracing::info!(
+                        provider = %song.provider,
+                        song_id = %song.id,
+                        "online lyrics empty"
+                    ),
+                    Err(error) => tracing::warn!(
+                        provider = %song.provider,
+                        song_id = %song.id,
+                        %error,
+                        "online lyrics fetch failed"
+                    ),
+                }
+                res
             })
         })
     }
@@ -365,7 +407,9 @@ impl OnlineHost {
                 return;
             }
             let round = LoginRound { omni: omni.clone(), provider: provider.clone(), exclusive };
+            tracing::info!(provider = %provider, "qr login started");
             let Some(qr) = login_request(&state, generation, 30, omni.login_qr(&provider)).await else { return };
+            tracing::info!(provider = %provider, "qr code ready");
             if !store_qr(&state, generation, &qr) {
                 return;
             }
@@ -664,14 +708,33 @@ impl OnlineHost {
         let state = Arc::clone(&self.state);
         let key = key.to_owned();
         self.runtime.spawn(async move {
+            tracing::info!(
+                provider = %collection.provider,
+                collection_id = %collection.id,
+                name = %collection.name,
+                "collection detail fetch started"
+            );
             let result = omni.collection_detail(&collection).await;
             let mut guard = state.lock();
             let slot = guard.open.entry(key).or_default();
             slot.loading = false;
             match result {
-                Ok(detail) => slot.value = Some(detail.tracks),
+                Ok(detail) => {
+                    tracing::info!(
+                        provider = %collection.provider,
+                        collection_id = %collection.id,
+                        tracks = detail.tracks.len(),
+                        "collection detail loaded"
+                    );
+                    slot.value = Some(detail.tracks);
+                }
                 Err(error) => {
-                    tracing::warn!(error = &error as &dyn std::error::Error, "collection read failed");
+                    tracing::warn!(
+                        provider = %collection.provider,
+                        collection_id = %collection.id,
+                        error = &error as &dyn std::error::Error,
+                        "collection read failed"
+                    );
                     slot.error = error.to_string();
                 }
             }

@@ -9,6 +9,7 @@ use folia_store::AppDirs;
 pub use lyricchain_native::*;
 
 mod covers;
+pub mod diagnostics;
 mod library;
 mod online;
 mod playback;
@@ -16,7 +17,8 @@ mod settings;
 pub mod updater;
 mod wall;
 
-pub use updater::{UpdatePhase, UpdateSnapshot, UpdateSource};
+pub use diagnostics::DiagnosticLogStats;
+pub use updater::{UpdateChannel, UpdatePhase, UpdateSnapshot, UpdateSource};
 pub use wall::{PointerEnd, WallBoard};
 
 #[cfg(target_os = "android")]
@@ -313,6 +315,7 @@ impl FoliaBridge {
                 BridgeError::Directory { reason: error.to_string() }
             })?;
         }
+        diagnostics::configure(&dirs.config, &dirs.cache);
         let settings = settings::SettingsHost::open(&dirs.config)?;
         let library = library::LibraryHost::open(&dirs.data.join("library.db"))?;
         let online = online::OnlineHost::start(&dirs.cache, &dirs.config, &dirs.data)?;
@@ -642,8 +645,19 @@ impl FoliaBridge {
         self.online.begin_collection(&key);
     }
 
-    pub fn begin_update_check(&self, source: UpdateSource, current_version: String, abi: String, locale: String) {
-        self.updater.begin_check(source, current_version, abi, locale);
+    pub fn begin_update_check(
+        &self,
+        source: UpdateSource,
+        channel: UpdateChannel,
+        current_version: String,
+        abi: String,
+        locale: String,
+    ) {
+        self.updater.begin_check(source, channel, current_version, abi, locale);
+    }
+
+    pub fn reset_update_state(&self) {
+        self.updater.reset();
     }
 
     pub fn begin_update_download(&self) {
@@ -656,6 +670,22 @@ impl FoliaBridge {
 
     pub fn cleanup_old_updates(&self, current_version: String) {
         self.updater.cleanup(&current_version);
+    }
+
+    pub fn set_diagnostic_logging(&self, enabled: bool) {
+        diagnostics::set_enabled(enabled);
+    }
+
+    pub fn diagnostic_log_stats(&self) -> DiagnosticLogStats {
+        diagnostics::stats()
+    }
+
+    pub fn clear_diagnostic_log(&self) {
+        diagnostics::clear();
+    }
+
+    pub fn export_diagnostic_log(&self, device_header: String) -> Result<String, BridgeError> {
+        diagnostics::export(&device_header)
     }
 
     pub fn collection_page(&self, key: String) -> CollectionPage {
@@ -894,13 +924,7 @@ fn explore_cards(online: &online::OnlineHost, settings: &settings::SettingsHost)
 
 pub(crate) fn init_tracing() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let filter = std::env::var("FOLIA_LOG")
-            .ok()
-            .and_then(|value| tracing_subscriber::EnvFilter::try_new(value).ok())
-            .unwrap_or_else(|| tracing_subscriber::EnvFilter::new("info"));
-        let _ = tracing_subscriber::fmt().with_env_filter(filter).with_target(true).try_init();
-    });
+    ONCE.call_once(diagnostics::install_subscriber);
 }
 
 // Keep the imported spatial JNI exports in the Android bridge shared library.

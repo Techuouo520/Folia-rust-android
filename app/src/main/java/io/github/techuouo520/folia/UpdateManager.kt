@@ -10,7 +10,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
+import io.github.techuouo520.folia.bridge.DiagnosticLogStats
 import io.github.techuouo520.folia.bridge.FoliaBridge
+import io.github.techuouo520.folia.bridge.UpdateChannel
 import io.github.techuouo520.folia.bridge.UpdatePhase
 import io.github.techuouo520.folia.bridge.UpdateSnapshot
 import io.github.techuouo520.folia.bridge.UpdateSource
@@ -23,6 +25,7 @@ import java.util.Locale
 
 private const val UPDATE_PREFS = "folia-update"
 private const val KEY_SOURCE = "source"
+private const val KEY_CHANNEL = "channel"
 private const val KEY_AUTO_CHECK = "auto_check"
 private const val KEY_LAST_CHECK_SECS = "last_check_secs"
 private const val KEY_SKIPPED_VERSION = "skipped_version"
@@ -33,6 +36,9 @@ internal class UpdateManager(private val appContext: Context, private val bridge
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     var source by mutableStateOf(loadSource())
+        private set
+
+    var channel by mutableStateOf(loadChannel())
         private set
 
     var autoCheckEnabled by mutableStateOf(prefs.getBoolean(KEY_AUTO_CHECK, true))
@@ -65,6 +71,14 @@ internal class UpdateManager(private val appContext: Context, private val bridge
         if (source == next) return
         source = next
         prefs.edit().putString(KEY_SOURCE, if (next == UpdateSource.GITHUB) "github" else "official").apply()
+    }
+
+    fun setUpdateChannel(next: UpdateChannel) {
+        if (channel == next) return
+        channel = next
+        installNotice = null
+        prefs.edit().putString(KEY_CHANNEL, if (next == UpdateChannel.BETA) "beta" else "stable").apply()
+        bridge.resetUpdateState()
     }
 
     fun setAutoCheck(enabled: Boolean) {
@@ -109,7 +123,7 @@ internal class UpdateManager(private val appContext: Context, private val bridge
         if (manual) {
             prefs.edit().putLong(KEY_LAST_CHECK_SECS, System.currentTimeMillis() / 1000L).apply()
         }
-        bridge.beginUpdateCheck(source, currentVersion, primaryAbi, locale)
+        bridge.beginUpdateCheck(source, channel, currentVersion, primaryAbi, locale)
     }
 
     fun downloadNow() {
@@ -150,6 +164,47 @@ internal class UpdateManager(private val appContext: Context, private val bridge
         runCatching { context.startActivity(intent) }
     }
 
+    fun diagnosticLogStats(): DiagnosticLogStats = bridge.diagnosticLogStats()
+
+    fun setDiagnosticLogging(enabled: Boolean) {
+        bridge.setDiagnosticLogging(enabled)
+    }
+
+    fun clearDiagnosticLog() {
+        bridge.clearDiagnosticLog()
+    }
+
+    fun exportDiagnosticLog(context: Context): String? {
+        val header = buildString {
+            appendLine("app=Folia-rust-android v$currentVersion (${BuildConfig.VERSION_CODE})")
+            appendLine("abi=$primaryAbi target=$platformTargetLabel")
+            appendLine("android=${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}) device=${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("update_channel=$channel update_source=$source")
+        }
+        val path = runCatching { bridge.exportDiagnosticLog(header) }.getOrElse {
+            return "导出日志失败: ${it.message ?: "未知错误"}"
+        }
+        val file = File(path)
+        if (!file.isFile) {
+            return "导出文件生成失败"
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val share = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Folia-rust-android 诊断日志")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(share, "导出诊断日志").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return runCatching {
+            context.startActivity(chooser)
+            null
+        }.getOrElse { "无法打开系统分享面板" }
+    }
+
     private fun loadSource(): UpdateSource =
         if (prefs.getString(KEY_SOURCE, "official") == "github") UpdateSource.GITHUB else UpdateSource.OFFICIAL
+
+    private fun loadChannel(): UpdateChannel =
+        if (prefs.getString(KEY_CHANNEL, "stable") == "beta") UpdateChannel.BETA else UpdateChannel.STABLE
 }

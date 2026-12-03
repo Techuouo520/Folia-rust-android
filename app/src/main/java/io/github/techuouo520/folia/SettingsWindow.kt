@@ -11,10 +11,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Slider
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.spring
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,7 +41,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     val settings=engine.settings
     val prefs=settings.value
     var section by remember {mutableStateOf("sound")}
-    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","about" to "关于")}
+    val sections=remember {listOf("sound" to "声音","playback" to "播放","appearance" to "外观","advanced" to "高级","about" to "关于")}
     var menu by remember {mutableStateOf<String?>(null)}
     LaunchedEffect(interactive) {if(!interactive) menu=null}
     BackHandler(menu!=null){menu=null}
@@ -103,10 +99,18 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                         menu=null
                     }
                 }
+                "advanced" -> AdvancedSettingsSection(
+                    updater = app.updateManager,
+                    dark = dark,
+                    interactive = interactive,
+                )
                 else -> AboutSettingsSection(
                     updater = app.updateManager,
                     dark = dark,
                     interactive = interactive,
+                    channelMenuOpen = menu == "update_channel",
+                    onOpenChannelMenu = { menu = "update_channel" },
+                    onDismissChannelMenu = { menu = null },
                     sourceMenuOpen = menu == "update_source",
                     onOpenSourceMenu = { menu = "update_source" },
                     onDismissSourceMenu = { menu = null },
@@ -169,10 +173,8 @@ private fun SettingsDropdown(title: String,value: String,options: List<Pair<Stri
                 drawLine(ink.copy(alpha=.6f),Offset(cx,cy+2.dp.toPx()*dy),Offset(cx+4.dp.toPx(),cy-2.dp.toPx()*dy),1.7.dp.toPx(),StrokeCap.Round)
             }
         }
-        // In-flow dropdown: no Popup, separate window or menu laid over the settings.
-        AnimatedVisibility(expanded,
-            enter=expandVertically(spring(dampingRatio=.8f,stiffness=420f),expandFrom=Alignment.Top),
-            exit=shrinkVertically(spring(dampingRatio=.8f,stiffness=420f),shrinkTowards=Alignment.Top)) {
+        // In-flow dropdown: let CornerBubble's own resize spring animate the height change immediately.
+        if (expanded) {
             Column(Modifier.fillMaxWidth().padding(bottom=8.dp)) {
                 options.forEach {(id,label)->
                     val source=remember(id){MutableInteractionSource()}
