@@ -85,7 +85,29 @@ val libclangPath = localProperties.getProperty("rust.libclang")
     ?: providers.environmentVariable("LIBCLANG_PATH").orNull
     ?: ndkLibclang?.absolutePath
 
+val abiToRustTarget = mapOf(
+    "arm64-v8a" to "aarch64-linux-android",
+    "armeabi-v7a" to "armv7-linux-androideabi",
+    "x86_64" to "x86_64-linux-android",
+    "x86" to "i686-linux-android",
+)
+val targetAbi = (
+    providers.gradleProperty("folia.abi").orNull
+        ?: localProperties.getProperty("folia.abi")
+        ?: "arm64-v8a"
+    ).trim()
+val rustTarget = abiToRustTarget[targetAbi]
+    ?: error("Unsupported folia.abi '$targetAbi'; expected one of ${abiToRustTarget.keys.joinToString(", ")}")
+val excludedAbis = (abiToRustTarget.keys - targetAbi) + "armeabi"
+val configuredVersionName = providers.gradleProperty("folia.versionName").orNull
+    ?.trim()?.takeIf { it.isNotEmpty() } ?: "0.1.0"
+val configuredVersionCode = providers.gradleProperty("folia.versionCode").orNull
+    ?.trim()?.toIntOrNull() ?: 1
+
 abstract class StageNative : DefaultTask() {
+    @get:Input
+    abstract val abiName: Property<String>
+
     @get:InputFile
     abstract val source: RegularFileProperty
 
@@ -97,7 +119,7 @@ abstract class StageNative : DefaultTask() {
 
     @TaskAction
     fun stage() {
-        val abi = outputDirectory.get().asFile.resolve("arm64-v8a")
+        val abi = outputDirectory.get().asFile.resolve(abiName.get())
         abi.mkdirs()
         val library = abi.resolve("libfolia_bridge.so")
         source.get().asFile.copyTo(library, overwrite = true)
@@ -119,7 +141,10 @@ abstract class GenerateUniFfiBindings : Exec() {
 }
 
 fun releaseProperty(name: String, alternate: String): String? {
-    return localProperties.getProperty(name) ?: localProperties.getProperty(alternate)
+    return providers.gradleProperty(name).orNull
+        ?: providers.environmentVariable(name).orNull
+        ?: localProperties.getProperty(name)
+        ?: localProperties.getProperty(alternate)
 }
 
 android {
@@ -131,9 +156,9 @@ android {
         applicationId = "io.github.techuouo520.folia"
         minSdk = minimumSdk
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 1
-        versionName = "0.1.0"
-        ndk { abiFilters += "arm64-v8a" }
+        versionCode = configuredVersionCode
+        versionName = configuredVersionName
+        ndk { abiFilters += targetAbi }
     }
     val storePath = releaseProperty("RELEASE_STORE_FILE", "storeFile")
     val storePassword = releaseProperty("RELEASE_STORE_PASSWORD", "storePassword")
@@ -163,7 +188,7 @@ android {
     }
     packaging {
         jniLibs {
-            excludes += setOf("lib/x86/**", "lib/x86_64/**", "lib/armeabi-v7a/**", "lib/armeabi/**")
+            excludes += excludedAbis.map { "lib/$it/**" }.toSet()
         }
     }
     buildFeatures {
@@ -180,17 +205,17 @@ androidComponents.onVariants { variant ->
     val release = variant.buildType == "release"
     val profile = if (release) "release" else "debug"
     val cap = variant.name.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-    val rustSo = rootProject.layout.projectDirectory.file("target/aarch64-linux-android/$profile/libfolia_bridge.so")
+    val rustSo = rootProject.layout.projectDirectory.file("target/$rustTarget/$profile/libfolia_bridge.so")
     val buildRust = tasks.register<Exec>("buildRustBridge$cap") {
         group = "build"
-        description = "Build the arm64 Android Rust bridge ($profile)"
+        description = "Build the $targetAbi Android Rust bridge ($profile)"
         workingDir(rootProject.projectDir)
         environment("PATH", rustPath)
         environment("ANDROID_HOME", sdkPath)
         environment("ANDROID_NDK_HOME", ndkDirectory.absolutePath)
         libclangPath?.let { environment("LIBCLANG_PATH", it) }
         environment("CARGO_TARGET_DIR", rootProject.layout.projectDirectory.dir("target").asFile.absolutePath)
-        val command = mutableListOf(cargoExecutable, "ndk", "-t", "arm64-v8a", "--platform", minimumSdk.toString(), "build", "--locked", "-p", "folia-bridge", "--lib")
+        val command = mutableListOf(cargoExecutable, "ndk", "-t", targetAbi, "--platform", minimumSdk.toString(), "build", "--locked", "-p", "folia-bridge", "--lib")
         if (release) {
             command += "--release"
         }
@@ -200,9 +225,10 @@ androidComponents.onVariants { variant ->
     }
     val stageRust = tasks.register<StageNative>("stageRustBridge$cap") {
         dependsOn(buildRust)
+        abiName.set(targetAbi)
         source.set(rustSo)
         stripExecutable.set(llvmStrip)
-        outputDirectory.set(layout.buildDirectory.dir("rustJni/${variant.name}"))
+        outputDirectory.set(layout.buildDirectory.dir("rustJni/${variant.name}/$targetAbi"))
     }
     val bindings = layout.buildDirectory.dir("generated/source/uniffi/${variant.name}/kotlin")
     val generateBindings = tasks.register<GenerateUniFfiBindings>("generateUniFfiBindings$cap") {
