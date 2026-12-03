@@ -22,6 +22,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.dp
 import io.github.techuouo520.folia.bridge.FoliaBridge
@@ -61,9 +62,10 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                     .semantics {selected=active;contentDescription=label}
                     .clickable(interactionSource=source,indication=null,role=Role.Tab) {
                         if(section!=id) {section=id;menu=null}
-                    },contentAlignment=Alignment.Center) {
+                    }.padding(horizontal=4.dp),contentAlignment=Alignment.Center) {
                     WindowText(label,if(active) accent else ink.copy(alpha=.62f),14,
-                        if(active) FontWeight.SemiBold else FontWeight.Medium,lineHeight=20)
+                        if(active) FontWeight.SemiBold else FontWeight.Medium,lineHeight=20,
+                        maxLines=1,softWrap=false,overflow=TextOverflow.Ellipsis)
                 }
             }
         }
@@ -216,7 +218,9 @@ private fun SettingsAdjustment(title: String,display: String,value: Float,range:
 
 @Composable
 internal fun WindowText(text: String,color: Color,size: Int,weight: FontWeight=FontWeight.Normal,
-    lineHeight: Int=size+6,modifier: Modifier=Modifier) {
+    lineHeight: Int=size+6,modifier: Modifier=Modifier,
+    maxLines: Int=Int.MAX_VALUE,softWrap: Boolean=true,overflow: TextOverflow=TextOverflow.Clip) {
     BasicText(text,modifier,style=TextStyle(color=color,fontFamily=FontFamily.Default,fontSize=size.sp,
-        lineHeight=lineHeight.sp,fontWeight=weight,letterSpacing=0.sp,fontFeatureSettings="tnum"))
+        lineHeight=lineHeight.sp,fontWeight=weight,letterSpacing=0.sp,fontFeatureSettings="tnum"),
+        maxLines=maxLines,softWrap=softWrap,overflow=overflow)
 }

@@ -25,6 +25,8 @@ mod runtime;
 mod tests;
 use interaction::LiftPlacement;
 const ZOOM_MIN: f32 = 0.45;
+const ZOOM_MIN_MAX: f32 = 0.85;
+const ZOOM_AREA_BUDGET: f32 = 2_400_000.0;
 const ZOOM_MAX: f32 = 5.0;
 const CELL: f32 = 58.0;
 const GAP: f32 = 12.0;
@@ -138,6 +140,13 @@ impl State {
             signature: [u32::MAX; 9],
             ..Self::default()
         }
+    }
+    // Raise the minimum zoom on large landscape tablets so the wall stays legible and bounded.
+    pub(super) fn min_zoom(&self) -> f32 {
+        if self.width <= 0.0 || self.height <= 0.0 {
+            return ZOOM_MIN;
+        }
+        ((self.width * self.height) / ZOOM_AREA_BUDGET).sqrt().clamp(ZOOM_MIN, ZOOM_MIN_MAX)
     }
     // A spatial cell and a track are separate identities. Repeated tracks may occupy different
     // rectangles, but playback expands only the chosen instance. Keep assignments for overlap

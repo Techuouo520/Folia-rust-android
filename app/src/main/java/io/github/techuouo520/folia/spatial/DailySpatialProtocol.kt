@@ -5,8 +5,8 @@ internal object DailySpatialProtocol {
     const val VERSION:Int = 7
     const val HEADER:Int = 32
     const val STRIDE:Int = 16
-    const val VISIBLE:Int = 384
     const val SLOTS:Int = 2048
+    const val VISIBLE:Int = SLOTS
     const val PREFETCH:Int = 192
     const val ACTION:Int = HEADER + STRIDE * SLOTS + PREFETCH
     const val RHINE:Int = ACTION + 192

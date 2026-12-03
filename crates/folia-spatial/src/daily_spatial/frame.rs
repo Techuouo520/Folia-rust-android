@@ -57,6 +57,10 @@ impl State {
                 self.y.target = -y;
             }
         }
+        let min_zoom = self.min_zoom();
+        if !self.pinching && self.zoom.target < min_zoom {
+            self.zoom.target = min_zoom;
+        }
         let zoom_moving = if self.pinching {
             let delta = self.zoom.target - self.zoom.value;
             self.zoom.value += delta * (1. - (-90. * dt).exp());

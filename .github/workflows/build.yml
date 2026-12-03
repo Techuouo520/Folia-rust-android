@@ -84,8 +84,19 @@ jobs:
             stripped="${tag#v}"
             version_name="$stripped"
             core="${stripped%%-*}"
+            stage=99
+            if [[ "$stripped" == *-* ]]; then
+              pre="${stripped#*-}"
+              if [[ "$pre" =~ ([0-9]+)$ ]]; then
+                stage=$((10#${BASH_REMATCH[1]}))
+                if [ "$stage" -lt 1 ]; then stage=1; fi
+                if [ "$stage" -gt 98 ]; then stage=98; fi
+              else
+                stage=1
+              fi
+            fi
             if [[ "$core" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
-              version_code=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
+              version_code=$((10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 10000 + 10#${BASH_REMATCH[3]} * 100 + stage))
             fi
           fi
           echo "release_ver=$release_ver" >> "$GITHUB_OUTPUT"

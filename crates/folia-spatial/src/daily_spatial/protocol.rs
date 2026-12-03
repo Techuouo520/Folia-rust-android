@@ -1,10 +1,10 @@
 //! Flat frame ABI. Units are logical display points; song and cell IDs are distinct.
 pub const HEADER: usize = 32;
 pub const STRIDE: usize = 16;
-pub const VISIBLE: usize = 384;
 // Pad landscape retains the full camera field and its optical/camera guard.
 // This is capacity only: rendering, hits and uploads use the published count.
 pub const SLOTS: usize = 2048;
+pub const VISIBLE: usize = SLOTS;
 pub const PREFETCH: usize = 192;
 pub const ACTION: usize = HEADER + STRIDE * SLOTS + PREFETCH;
 // Relative to ACTION. Actual opening displacement of the published playing instance.

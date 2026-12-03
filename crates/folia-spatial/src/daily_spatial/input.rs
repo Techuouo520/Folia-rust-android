@@ -129,8 +129,9 @@ impl State {
                 self.y.target = self.y.value + self.y.velocity * 0.12;
             }
             6 => {
+                let zoom_min = self.min_zoom();
                 self.quiet = 0.12;
-                self.zoom.target = (self.zoom.target * a.clamp(0.5, 2.0)).clamp(ZOOM_MIN, ZOOM_MAX);
+                self.zoom.target = (self.zoom.target * a.clamp(0.5, 2.0)).clamp(zoom_min, ZOOM_MAX);
             }
             11 => {
                 self.close_actions();
@@ -139,10 +140,11 @@ impl State {
                 self.zoom.jump(self.zoom.value);
             }
             12 => {
+                let zoom_min = self.min_zoom();
                 self.quiet = 0.12;
-                self.pinch_raw = (self.pinch_raw * a.clamp(0.5, 2.)).clamp(ZOOM_MIN * 0.4, ZOOM_MAX * 1.6);
+                self.pinch_raw = (self.pinch_raw * a.clamp(0.5, 2.)).clamp(zoom_min * 0.4, ZOOM_MAX * 1.6);
                 let raw = self.pinch_raw;
-                let bound = raw.clamp(ZOOM_MIN, ZOOM_MAX);
+                let bound = raw.clamp(zoom_min, ZOOM_MAX);
                 let edge = bound + (raw - bound) / (1. + (raw - bound).abs() / 0.32);
                 // 97% immediate gesture response; only the remaining 3% settles between input samples.
                 self.zoom.target = edge;
@@ -150,8 +152,9 @@ impl State {
                 self.zoom.velocity = 0.;
             }
             13 => {
+                let zoom_min = self.min_zoom();
                 self.pinching = false;
-                self.zoom.target = self.zoom.value.clamp(ZOOM_MIN, ZOOM_MAX);
+                self.zoom.target = self.zoom.value.clamp(zoom_min, ZOOM_MAX);
                 self.zoom.velocity = 0.;
             }
             7 => {

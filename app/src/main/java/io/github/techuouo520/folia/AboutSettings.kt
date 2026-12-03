@@ -79,12 +79,15 @@ internal fun AboutSettingsSection(
         WindowGroup(null, dark) {
             Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 WindowText("Folia-rust v${updater.currentVersion}", ink, 16, FontWeight.SemiBold, lineHeight = 22)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     InfoBadge(updater.platformTargetLabel, accent, accent.copy(alpha = 0.13f))
                     if (updater.channel == UpdateChannel.BETA) {
                         InfoBadge("内测版", accent, accent.copy(alpha = 0.13f))
                     }
-                    InfoBadge("AGPL-3.0-only", ink.copy(alpha = 0.72f), ink.copy(alpha = 0.08f))
                 }
 
                 UpdateStatusBlock(
@@ -95,9 +98,10 @@ internal fun AboutSettingsSection(
                     accent = accent,
                 )
 
-                Row(
-                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     when (effectivePhase) {
                         UpdatePhase.CHECKING -> {
@@ -283,9 +287,10 @@ internal fun AdvancedSettingsSection(
                     modifier = Modifier.padding(bottom = 6.dp),
                 )
             }
-            Row(
-                Modifier.fillMaxWidth().padding(bottom = 6.dp),
+            FlowRow(
+                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 ActionPill("导出日志", Color.White, accent, enabled = interactive) {
                     logNotice = updater.exportDiagnosticLog(context)
@@ -384,7 +389,16 @@ private fun InfoBadge(text: String, textColor: Color, bgColor: Color) {
             .background(bgColor)
             .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
-        WindowText(text, textColor, 11, FontWeight.Medium, lineHeight = 16)
+        WindowText(
+            text,
+            textColor,
+            11,
+            FontWeight.Medium,
+            lineHeight = 16,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -397,7 +411,16 @@ private fun ActionPill(label: String, textColor: Color, bgColor: Color, enabled:
             .padding(horizontal = 14.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        WindowText(label, textColor, 13, FontWeight.SemiBold, lineHeight = 18)
+        WindowText(
+            label,
+            textColor,
+            13,
+            FontWeight.SemiBold,
+            lineHeight = 18,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

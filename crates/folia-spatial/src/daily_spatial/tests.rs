@@ -1164,3 +1164,41 @@ fn visible_wall_card_accepts_input_during_entry() {
     assert_eq!(hit(id, x, y), 0);
     release(id);
 }
+
+#[test]
+fn tablet_landscape_fills_viewport_without_circular_clipping() {
+    let mut s = State::new();
+    let mut out = vec![0.; FLOATS];
+    let (w, h) = (1280., 800.);
+    s.command(0, 1024, 0., 0.);
+    s.mode.jump(1.);
+    // Force the legacy ZOOM_MIN directly to verify VISIBLE does not clip a circle on wide screens.
+    s.zoom.jump(ZOOM_MIN);
+    s.pinching = true;
+    assert!(s.frame(0., w, h, &mut out));
+    let count = out[16] as usize;
+    assert!(count > 384 && count <= SLOTS, "expected >384 visible cards on tablet landscape, got {count}");
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for &(_, r) in &s.visible {
+        let (sx, sy, _) = s.projected(r.x + r.w * 0.5, r.y + r.h * 0.5);
+        min_x = min_x.min(sx);
+        max_x = max_x.max(sx);
+        min_y = min_y.min(sy);
+        max_y = max_y.max(sy);
+    }
+    assert!(min_x <= 120., "left edge clipped: min_x={min_x}");
+    assert!(max_x >= w - 120., "right edge clipped: max_x={max_x}");
+    assert!(min_y <= 120., "top edge clipped: min_y={min_y}");
+    assert!(max_y >= h - 120., "bottom edge clipped: max_y={max_y}");
+    // Release pinch and verify tablet landscape settles to the dynamic minimum zoom floor.
+    s.command(13, 0, 0., 0.);
+    for _ in 0..240 {
+        assert!(s.frame(1. / 120., w, h, &mut out));
+    }
+    let expected_min = s.min_zoom();
+    assert!(expected_min > ZOOM_MIN);
+    assert!((s.zoom.value - expected_min).abs() < 0.001);
+}
