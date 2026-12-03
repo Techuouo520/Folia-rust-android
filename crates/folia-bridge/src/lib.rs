@@ -214,7 +214,13 @@ pub enum SessionPhase {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
-pub struct AudioOutputSnapshot { pub token:i64,pub session:i32,pub device:i32,pub ready:bool,pub error:i32 }
+pub struct AudioOutputSnapshot {
+    pub token: i64,
+    pub session: i32,
+    pub device: i32,
+    pub ready: bool,
+    pub error: i32,
+}
 
 #[derive(Clone, Debug, uniffi::Record)]
 pub struct SessionSnapshot {
@@ -313,7 +319,10 @@ impl FoliaBridge {
         let covers = covers::CoverHost::start(online.cover_fetcher());
         let updater = updater::UpdateHost::start(dirs.cache.clone())?;
         let playback = playback::PlaybackHost::start(
-            online.audio_fetcher(), online.lyrics_fetcher(), online.prefetcher(), dirs.config.join("playback-resume.json"),
+            online.audio_fetcher(),
+            online.lyrics_fetcher(),
+            online.prefetcher(),
+            dirs.config.join("playback-resume.json"),
         )?;
         playback.set_volume(settings.volume())?;
         playback.set_repeat(repeat_mode(settings.repeat()))?;
@@ -382,7 +391,7 @@ impl FoliaBridge {
     }
 
     pub fn seek_queue_item(&self, seconds: f64, generation: i64, index: i32) -> Result<(), BridgeError> {
-        self.playback.seek_queue_item(seconds,generation,index)
+        self.playback.seek_queue_item(seconds, generation, index)
     }
 
     pub fn stop(&self) -> Result<(), BridgeError> {
@@ -505,11 +514,15 @@ impl FoliaBridge {
     }
 
     pub fn audio_output(&self) -> AudioOutputSnapshot {
-        let(token,session,device,ready,error)=folia_player::bass::status();
-        AudioOutputSnapshot{token:token as i64,session,device,ready,error}
+        let (token, session, device, ready, error) = folia_player::bass::status();
+        AudioOutputSnapshot { token: token as i64, session, device, ready, error }
     }
-    pub fn set_audio_headroom_ready(&self,token:i64,ready:bool){folia_player::bass::ready(token as u64,ready);}
-    pub fn set_bass_processing(&self,enabled:bool,strength:f32,quiet:f32,noisy:f32){folia_player::bass::configure(enabled,strength,quiet,noisy);}
+    pub fn set_audio_headroom_ready(&self, token: i64, ready: bool) {
+        folia_player::bass::ready(token as u64, ready);
+    }
+    pub fn set_bass_processing(&self, enabled: bool, strength: f32, quiet: f32, noisy: f32) {
+        folia_player::bass::configure(enabled, strength, quiet, noisy);
+    }
 
     pub fn platforms(&self) -> Vec<PlatformInfo> {
         self.online
@@ -756,11 +769,17 @@ fn online_track(track: &folia_core::Track) -> LibraryTrack {
         provider,
         online_id,
         cover_url: track.cover_url.clone().unwrap_or_default(),
-        source_metadata: track.online_info.as_ref().and_then(|info| {
-            serde_json::to_string(info).map_err(|error| {
-                tracing::warn!(%error, "online source metadata could not be encoded");
-            }).ok()
-        }).unwrap_or_default(),
+        source_metadata: track
+            .online_info
+            .as_ref()
+            .and_then(|info| {
+                serde_json::to_string(info)
+                    .map_err(|error| {
+                        tracing::warn!(%error, "online source metadata could not be encoded");
+                    })
+                    .ok()
+            })
+            .unwrap_or_default(),
     }
 }
 

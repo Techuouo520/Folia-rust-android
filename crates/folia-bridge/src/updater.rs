@@ -599,11 +599,10 @@ pub(crate) struct UpdateHost {
 
 impl UpdateHost {
     pub(crate) fn start(cache_dir: PathBuf) -> Result<Self, crate::BridgeError> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .map_err(|error| crate::BridgeError::Directory { reason: format!("cannot start updater runtime: {error}") })?;
+        let runtime =
+            tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().map_err(|error| {
+                crate::BridgeError::Directory { reason: format!("cannot start updater runtime: {error}") }
+            })?;
         Ok(Self {
             runtime,
             cache_dir,

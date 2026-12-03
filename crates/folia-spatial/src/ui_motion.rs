@@ -94,6 +94,7 @@ impl Bubble {
         self.stretch_vy = 0.;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn advance(
         &mut self,
         open: bool,
@@ -201,7 +202,7 @@ impl Bubble {
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_bubble(
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_bubble(
     env: Env,
     _: JObject,
     array: JObject,
@@ -229,7 +230,7 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_bubble(
 
 // Shared closed-form solution for the album camera, collection entry and hand-to-hand flight.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_travel(
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_travel(
     env: Env,
     _: JObject,
     array: JObject,
@@ -254,18 +255,18 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_travel(
         let offset = state[0] - target;
         let (x, mut velocity) = if damping > 1.000001 {
             // Exact overdamped solution retains both position and velocity on interruption.
-            let root = (damping*damping-1.).sqrt();
-            let slow = -frequency/(damping+root);
-            let fast = -frequency*(damping+root);
-            let a = (state[1]-fast*offset)/(slow-fast);
-            let b = offset-a;
-            let slow_step = a*(slow*dt).exp();
-            let fast_step = b*(fast*dt).exp();
-            (target+slow_step+fast_step, slow*slow_step+fast*fast_step)
+            let root = (damping * damping - 1.).sqrt();
+            let slow = -frequency / (damping + root);
+            let fast = -frequency * (damping + root);
+            let a = (state[1] - fast * offset) / (slow - fast);
+            let b = offset - a;
+            let slow_step = a * (slow * dt).exp();
+            let fast_step = b * (fast * dt).exp();
+            (target + slow_step + fast_step, slow * slow_step + fast * fast_step)
         } else {
             let tangent = state[1] + frequency * offset;
             let decay = (-frequency * dt).exp();
-            (target+(offset+tangent*dt)*decay, (state[1]-frequency*tangent*dt)*decay)
+            (target + (offset + tangent * dt) * decay, (state[1] - frequency * tangent * dt) * decay)
         };
         if dock == 0 {
             if x < 0. {
@@ -287,7 +288,7 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_travel(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_albumPose(
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_albumPose(
     env: Env,
     _: JObject,
     array: JObject,
@@ -313,12 +314,20 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_albumPose(
 /// A reversible camera from the preview footprint into the full lyric viewport.
 /// Output is normalized bounds, uniform zoom, pixel release, lyric alpha and portal alpha.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_lyricsPortalPose(
-    env: Env, _: JObject, array: JObject, progress: f32,
-    left: f32, top: f32, right: f32, bottom: f32,
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_lyricsPortalPose(
+    env: Env,
+    _: JObject,
+    array: JObject,
+    progress: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
 ) {
     unsafe {
-        if array_length(env, array) != 8 { return; }
+        if array_length(env, array) != 8 {
+            return;
+        }
         let Some(mut pin) = Critical::<f32>::get(env, array, 8) else { return };
         pin.slice().copy_from_slice(&lyrics_portal_pose(progress, left, top, right, bottom));
     }
@@ -327,85 +336,129 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_lyricsPorta
 fn lyrics_portal_pose(progress: f32, left: f32, top: f32, right: f32, bottom: f32) -> [f32; 8] {
     let p = progress.clamp(0., 1.);
     let growth = smooth(p);
-    let width = (right-left).max(0.001);
-    let height = (bottom-top).max(0.001);
+    let width = (right - left).max(0.001);
+    let height = (bottom - top).max(0.001);
     let zoom = (1. / width.min(height)).max(1.).powf(growth);
     [
-        left*(1.-growth), top*(1.-growth),
-        right+(1.-right)*growth, bottom+(1.-bottom)*growth,
-        zoom, smooth(p/0.82), smooth((p-0.32)/0.56), smooth(p/0.12),
+        left * (1. - growth),
+        top * (1. - growth),
+        right + (1. - right) * growth,
+        bottom + (1. - bottom) * growth,
+        zoom,
+        smooth(p / 0.82),
+        smooth((p - 0.32) / 0.56),
+        smooth(p / 0.12),
     ]
 }
 
 /// Pixel coverage grows radially from the tapped preview. Detached frontier cells drift
 /// outwards and join their final grid positions. Hashes are stable for exact reverse playback.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_lyricsPixels(
-    env: Env, _: JObject, array: JObject, columns: i32, rows: i32, progress: f32,
-    cx: f32, cy: f32, aspect: f32,
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_lyricsPixels(
+    env: Env,
+    _: JObject,
+    array: JObject,
+    columns: i32,
+    rows: i32,
+    progress: f32,
+    cx: f32,
+    cy: f32,
+    aspect: f32,
 ) -> i32 {
-    if !(8..=64).contains(&columns) || !(8..=96).contains(&rows)
-        || !progress.is_finite() || !cx.is_finite() || !cy.is_finite()
-        || !aspect.is_finite() || aspect <= 0. { return 0; }
+    if !(8..=64).contains(&columns)
+        || !(8..=96).contains(&rows)
+        || !progress.is_finite()
+        || !cx.is_finite()
+        || !cy.is_finite()
+        || !aspect.is_finite()
+        || aspect <= 0.
+    {
+        return 0;
+    }
     let len = columns as usize * rows as usize * 6;
     unsafe {
-        if array_length(env, array) < len { return 0; }
+        if array_length(env, array) < len {
+            return 0;
+        }
         let Some(mut pin) = Critical::<f32>::get(env, array, len) else { return 0 };
         let out = pin.slice();
         let p = progress.clamp(0., 1.);
-        let radius = cx.max(1.-cx).hypot(cy.max(1.-cy)*aspect).max(0.001);
-        let (w,h) = (1./columns as f32,1./rows as f32);
+        let radius = cx.max(1. - cx).hypot(cy.max(1. - cy) * aspect).max(0.001);
+        let (w, h) = (1. / columns as f32, 1. / rows as f32);
         let mut used = 0;
         for row in 0..rows {
             // Merge the settled interior into one rectangle per row. Only the moving frontier
             // needs individual cells in HWUI's clip path.
             let mut run = None;
             for column in 0..columns {
-                let x = (column as f32+0.5)*w;
-                let y = (row as f32+0.5)*h;
-                let dx = x-cx;
-                let dy = (y-cy)*aspect;
+                let x = (column as f32 + 0.5) * w;
+                let y = (row as f32 + 0.5) * h;
+                let dx = x - cx;
+                let dy = (y - cy) * aspect;
                 let distance = dx.hypot(dy);
-                let key = (row*columns+column+1) as u32;
+                let key = (row * columns + column + 1) as u32;
                 let hash = key.wrapping_mul(0x45d9f3b);
-                let hash = (hash^(hash>>16)).wrapping_mul(0x45d9f3b);
+                let hash = (hash ^ (hash >> 16)).wrapping_mul(0x45d9f3b);
                 // The same deterministic three-lane variation as the album pixel scan,
                 // extended across a radial frontier rather than a horizontal stripe.
-                let lane = ((hash>>8)%3) as f32;
-                let delay = 0.76*distance/radius + lane*0.025;
-                let t = ((p*p-delay)/0.19).clamp(0.,1.);
+                let lane = ((hash >> 8) % 3) as f32;
+                let delay = 0.76 * distance / radius + lane * 0.025;
+                let t = ((p * p - delay) / 0.19).clamp(0., 1.);
                 if t >= 1. {
                     run.get_or_insert(column);
                     continue;
                 }
                 if let Some(start) = run.take() {
-                    out[used..used+6].copy_from_slice(&[start as f32*w,row as f32*h,column as f32*w,(row+1) as f32*h,0.,0.]);
+                    out[used..used + 6].copy_from_slice(&[
+                        start as f32 * w,
+                        row as f32 * h,
+                        column as f32 * w,
+                        (row + 1) as f32 * h,
+                        0.,
+                        0.,
+                    ]);
                     used += 6;
                 }
-                if t <= 0. { continue; }
+                if t <= 0. {
+                    continue;
+                }
                 let size = smooth(t);
-                let drift = (1.-size)*size*4.;
+                let drift = (1. - size) * size * 4.;
                 let norm = distance.max(0.001);
-                let px = x+dx/norm*w*drift;
-                let py = y+dy/norm*h*drift;
-                let half_w = w*size*0.5;
-                let half_h = h*size*0.5;
-                out[used..used+6].copy_from_slice(&[px-half_w,py-half_h,px+half_w,py+half_h,1.-size,lane]);
+                let px = x + dx / norm * w * drift;
+                let py = y + dy / norm * h * drift;
+                let half_w = w * size * 0.5;
+                let half_h = h * size * 0.5;
+                out[used..used + 6].copy_from_slice(&[
+                    px - half_w,
+                    py - half_h,
+                    px + half_w,
+                    py + half_h,
+                    1. - size,
+                    lane,
+                ]);
                 used += 6;
             }
             if let Some(start) = run {
-                out[used..used+6].copy_from_slice(&[start as f32*w,row as f32*h,1.,(row+1) as f32*h,0.,0.]);
+                out[used..used + 6].copy_from_slice(&[
+                    start as f32 * w,
+                    row as f32 * h,
+                    1.,
+                    (row + 1) as f32 * h,
+                    0.,
+                    0.,
+                ]);
                 used += 6;
             }
         }
-        (used/6) as i32
+        (used / 6) as i32
     }
 }
 
 // Frame packet: one edge x per row, then (column, lane, inset, dx, dy) per live group.
 // At most eight columns are in flight even at the last scan step.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_scan(
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_scan(
     env: Env,
     _: JObject,
     array: JObject,
@@ -460,95 +513,135 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_scan(
 /// Controls register unshifted rectangles in root pixels. Propagate displacement
 /// from the bottom upwards only between horizontally intersecting controls.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_clearance(
-    env: Env, _: JObject, array: JObject, gap: f32, ceiling: f32,
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_clearance(
+    env: Env,
+    _: JObject,
+    array: JObject,
+    gap: f32,
+    ceiling: f32,
 ) {
     unsafe {
         let len = array_length(env, array);
-        if len < 4 || (len - 4) % 5 != 0 { return; }
+        if len < 4 || !(len - 4).is_multiple_of(5) {
+            return;
+        }
         let Some(mut held) = Critical::<f32>::get(env, array, len) else { return };
         let (bar, controls) = held.slice().split_at_mut(4);
         let mut order: Vec<_> = (0..controls.len()).step_by(5).collect();
-        order.sort_unstable_by(|&a,&b| controls[b+3].total_cmp(&controls[a+3]));
+        order.sort_unstable_by(|&a, &b| controls[b + 3].total_cmp(&controls[a + 3]));
         for (index, &i) in order.iter().enumerate() {
-            let (left, top, right, bottom) = (controls[i], controls[i+1], controls[i+2], controls[i+3]);
-            if left >= right || top >= bottom { continue; }
+            let (left, top, right, bottom) = (controls[i], controls[i + 1], controls[i + 2], controls[i + 3]);
+            if left >= right || top >= bottom {
+                continue;
+            }
             let mut limit = bottom;
             if left < bar[2] && right > bar[0] && top < bar[3] {
                 limit = limit.min(bar[1] - gap);
             }
             for &j in &order[..index] {
-                if controls[j+4] > 0. && left < controls[j+2] && right > controls[j]
-                    && bottom <= controls[j+1]+1. {
-                    limit = limit.min(controls[j+1] - controls[j+4] - gap.min((controls[j+1]-bottom).max(0.)));
+                if controls[j + 4] > 0.
+                    && left < controls[j + 2]
+                    && right > controls[j]
+                    && bottom <= controls[j + 1] + 1.
+                {
+                    limit = limit.min(controls[j + 1] - controls[j + 4] - gap.min((controls[j + 1] - bottom).max(0.)));
                 }
             }
-            controls[i+4] = (bottom-limit).clamp(0.,(top-ceiling).max(0.));
+            controls[i + 4] = (bottom - limit).clamp(0., (top - ceiling).max(0.));
         }
     }
 }
 
 /// Quarter turn around the avatar. State carries angular velocity through a navigation reversal.
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_backDock(
-    env: Env, _: JObject, array: JObject, horizontal: u8, seconds: f32,
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_backDock(
+    env: Env,
+    _: JObject,
+    array: JObject,
+    horizontal: u8,
+    seconds: f32,
 ) -> u8 {
     unsafe {
-        if array_length(env,array) != 5 { return 0; }
-        let Some(mut held) = Critical::<f32>::get(env,array,5) else { return 0 };
+        if array_length(env, array) != 5 {
+            return 0;
+        }
+        let Some(mut held) = Critical::<f32>::get(env, array, 5) else { return 0 };
         let s = held.slice();
         let target = if horizontal != 0 { 1. } else { 0. };
-        let dt = seconds.clamp(0.,0.064);
-        let offset = s[0]-target;
-        let tangent = s[1]+15.*offset;
-        let decay = (-15.*dt).exp();
-        s[0] = target+(offset+tangent*dt)*decay;
-        s[1] = (s[1]-15.*tangent*dt)*decay;
-        let moving = (s[0]-target).abs()>0.0001 || s[1].abs()>0.001;
-        if !moving { s[0]=target; s[1]=0.; }
-        let angle = s[0].clamp(0.,1.)*std::f32::consts::FRAC_PI_2;
-        s[2]=angle.sin(); s[3]=angle.cos().max(0.); s[4]=90.-angle.to_degrees();
+        let dt = seconds.clamp(0., 0.064);
+        let offset = s[0] - target;
+        let tangent = s[1] + 15. * offset;
+        let decay = (-15. * dt).exp();
+        s[0] = target + (offset + tangent * dt) * decay;
+        s[1] = (s[1] - 15. * tangent * dt) * decay;
+        let moving = (s[0] - target).abs() > 0.0001 || s[1].abs() > 0.001;
+        if !moving {
+            s[0] = target;
+            s[1] = 0.;
+        }
+        let angle = s[0].clamp(0., 1.) * std::f32::consts::FRAC_PI_2;
+        s[2] = angle.sin();
+        s[3] = angle.cos().max(0.);
+        s[4] = 90. - angle.to_degrees();
         moving as u8
     }
 }
-
 
 // All four layout channels share one exact critically damped integration step.
 // Changing targets, including A -> B -> A, never changes position or velocity at dt=0.
 fn player_reflow(state: &mut [f64], targets: &[f64], seconds: f64) -> bool {
     let dt = seconds.clamp(0., 0.064);
     if dt == 0. {
-        return state.chunks_exact(2).zip(targets)
-            .any(|(pair,target)| (pair[0]-target).abs()>0.00008 || pair[1].abs()>0.001);
+        return state
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(targets)
+            .any(|(pair, target)| (pair[0] - target).abs() > 0.00008 || pair[1].abs() > 0.001);
     }
     let omega = 14.;
     let decay = (-omega * dt).exp();
     let mut moving = false;
-    for (pair, target) in state.chunks_exact_mut(2).zip(targets) {
-        let offset = pair[0]-target;
-        let tangent = pair[1]+omega*offset;
-        pair[0] = target+(offset+tangent*dt)*decay;
-        pair[1] = (pair[1]-omega*tangent*dt)*decay;
-        let active = (pair[0]-target).abs()>0.00008 || pair[1].abs()>0.001;
-        if !active { pair[0]=*target; pair[1]=0.; }
+    for (pair, target) in state.as_chunks_mut::<2>().0.iter_mut().zip(targets) {
+        let offset = pair[0] - target;
+        let tangent = pair[1] + omega * offset;
+        pair[0] = target + (offset + tangent * dt) * decay;
+        pair[1] = (pair[1] - omega * tangent * dt) * decay;
+        let active = (pair[0] - target).abs() > 0.00008 || pair[1].abs() > 0.001;
+        if !active {
+            pair[0] = *target;
+            pair[1] = 0.;
+        }
         moving |= active;
     }
     moving
 }
 
 #[no_mangle]
-pub extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_playerReflow(
-    env: Env, _: JObject, array: JObject, targets: JObject, seconds: f64,
+pub unsafe extern "system" fn Java_io_github_techuouo520_folia_MotionKernel_playerReflow(
+    env: Env,
+    _: JObject,
+    array: JObject,
+    targets: JObject,
+    seconds: f64,
 ) -> u8 {
     unsafe {
-        if array_length(env,array)!=8 || array_length(env,targets)!=4 { return 0; }
+        if array_length(env, array) != 8 || array_length(env, targets) != 4 {
+            return 0;
+        }
         // Release the first JNI critical region before opening another one.
         let destination = {
-            let Some(mut pin)=Critical::<f64>::get(env,targets,4) else { return 0; };
-            let mut copy=[0.;4]; copy.copy_from_slice(pin.slice()); copy
+            let Some(mut pin) = Critical::<f64>::get(env, targets, 4) else {
+                return 0;
+            };
+            let mut copy = [0.; 4];
+            copy.copy_from_slice(pin.slice());
+            copy
         };
-        let Some(mut pin)=Critical::<f64>::get(env,array,8) else { return 0; };
-        player_reflow(pin.slice(),&destination,seconds) as u8
+        let Some(mut pin) = Critical::<f64>::get(env, array, 8) else {
+            return 0;
+        };
+        player_reflow(pin.slice(), &destination, seconds) as u8
     }
 }
 
@@ -557,18 +650,23 @@ mod player_reflow_tests {
     use super::player_reflow;
     #[test]
     fn interrupted_rotation_carries_position_velocity_and_settles() {
-        let portrait=[10.,800.,380.,0.]; let landscape=[580.,360.,240.,1.];
-        let mut state=[10.,0.,800.,0.,380.,0.,0.,0.];
+        let portrait = [10., 800., 380., 0.];
+        let landscape = [580., 360., 240., 1.];
+        let mut state = [10., 0., 800., 0., 380., 0., 0., 0.];
         for i in 0..80 {
-            let target=if i%7<3 { &landscape } else { &portrait };
-            let before=state;
-            player_reflow(&mut state,target,0.);
-            for n in 0..8 { assert!((state[n]-before[n]).abs()<1e-9); }
-            player_reflow(&mut state,target,1./120.);
+            let target = if i % 7 < 3 { &landscape } else { &portrait };
+            let before = state;
+            player_reflow(&mut state, target, 0.);
+            for n in 0..8 {
+                assert!((state[n] - before[n]).abs() < 1e-9);
+            }
+            player_reflow(&mut state, target, 1. / 120.);
             assert!(state.iter().all(|v| v.is_finite()));
-            assert!(state[4]>0.);
+            assert!(state[4] > 0.);
         }
-        for _ in 0..500 { player_reflow(&mut state,&portrait,1./120.); }
-        assert_eq!(state,[10.,0.,800.,0.,380.,0.,0.,0.]);
+        for _ in 0..500 {
+            player_reflow(&mut state, &portrait, 1. / 120.);
+        }
+        assert_eq!(state, [10., 0., 800., 0., 380., 0., 0., 0.]);
     }
 }

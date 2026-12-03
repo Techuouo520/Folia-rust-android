@@ -109,29 +109,50 @@ impl Decoder {
     }
 
     fn handle(&mut self, command: Command) {
-        let epoch=match &command {Command::Load(load)=>load.epoch,Command::Stop(epoch)=>*epoch};
-        if epoch!=self.shared.command_epoch.load(Ordering::Acquire) {return}
+        let epoch = match &command {
+            Command::Load(load) => load.epoch,
+            Command::Stop(epoch) => *epoch,
+        };
+        if epoch != self.shared.command_epoch.load(Ordering::Acquire) {
+            return;
+        }
         match command {
             Command::Load(Load { audio: input, cancelled, waiting, preparing, position, .. }) => {
-                if cancelled.load(Ordering::Acquire) { return; }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
                 self.cancelled = cancelled.clone();
                 self.preparing = preparing;
                 self.epoch = epoch;
                 self.source = None;
                 self.reset(position);
-                if !self.current() { return; }
+                if !self.current() {
+                    return;
+                }
                 let opened = Source::with_status(&input, cancelled, waiting);
                 // Opening/seeking may block on IO. Never publish an old result (including
                 // an error) after the control thread has requested another track.
-                if !self.current() { return; }
+                if !self.current() {
+                    return;
+                }
                 match opened {
                     Ok(mut source) => {
                         if position > 0.0 {
                             let sought = source.seek(position);
-                            if !self.current() { return; }
-                            match sought {Ok(reached)=>self.reset(reached),Err(err)=>{self.fail(&err);return}}
+                            if !self.current() {
+                                return;
+                            }
+                            match sought {
+                                Ok(reached) => self.reset(reached),
+                                Err(err) => {
+                                    self.fail(&err);
+                                    return;
+                                }
+                            }
                         }
-                        if !self.current() { return; }
+                        if !self.current() {
+                            return;
+                        }
                         self.shared.duration.store(source.duration);
                         self.source = Some(source);
                         tracing::info!(path = %input.path.display(), "track loaded");
@@ -150,7 +171,9 @@ impl Decoder {
 
     /// Pushes converted samples; decodes more when none are waiting. Returns false when the buffer is full.
     fn flush_pending(&mut self) -> bool {
-        if !self.current() { return false; }
+        if !self.current() {
+            return false;
+        }
         if self.pending_from >= self.pending.len() {
             self.pending.clear();
             self.pending_from = 0;
@@ -229,7 +252,9 @@ impl Decoder {
     }
 
     fn fail(&mut self, err: &PlayerError) {
-        if !self.current() { return; }
+        if !self.current() {
+            return;
+        }
         self.preparing.store(false, Ordering::Release);
         tracing::error!(error = err as &dyn std::error::Error, "playback failed");
         self.source = None;

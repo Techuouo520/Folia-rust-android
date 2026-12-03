@@ -1,5 +1,6 @@
 // Host replay of the Android Monet passes. Each sample ends after GPU completion.
 // Android's Skia callback and SurfaceFlinger are outside this measurement.
+#![allow(clippy::print_stdout)]
 use folia_core::{AudioFrame, Line, Lyrics, Theme, Word};
 use folia_visualizer::{MonetAppearance, Scene, SceneState, Stage, Style, Values, preview_lyrics, styles::monet};
 use iced_core::{Font, Pixels, Rectangle, Renderer as _, Size, mouse};
@@ -85,12 +86,13 @@ async fn replay() -> Result<(), Box<dyn std::error::Error>> {
         let time = if manual { 40.5 } else { 2.0 + f64::from(frame) / 60. };
         let start = Instant::now();
         let audio = AudioFrame::breath(time * 1000.);
+        let theme = Theme::DAYLIGHT;
         let stage = Stage::<monet::Event>::new(Scene {
             monet: &appearance,
             style: Style::Monet,
             lyrics: &lyrics,
             time,
-            theme: &Theme::DAYLIGHT,
+            theme: &theme,
             font_scale: 1.,
             seed: "",
             stage: None,

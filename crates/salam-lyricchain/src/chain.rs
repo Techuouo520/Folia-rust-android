@@ -136,7 +136,8 @@ impl Chain {
         let n = tops.len().min(sources.len());
         self.row_height = (row_height as f64).max(1.0);
         let keep = n == self.tops.len() && self.sources[..] == sources[..n];
-        let offsets: Vec<f64> = if keep { (0..n).map(|i| self.p[i] - self.track - self.tops[i]).collect() } else { vec![0.0; n] };
+        let offsets: Vec<f64> =
+            if keep { (0..n).map(|i| self.p[i] - self.track - self.tops[i]).collect() } else { vec![0.0; n] };
         let speeds: Vec<f64> = if keep { self.v.clone() } else { vec![0.0; n] };
         self.tops = tops[..n].iter().map(|&t| t as f64).collect();
         self.sources = sources[..n].to_vec();
@@ -227,9 +228,8 @@ impl Chain {
             // At rest the clock still runs, so the shifted showing drains to zero.
             self.clock += dt;
         }
-        let now: Vec<f64> = (0..n)
-            .map(|i| if self.resting { 0.0 } else { self.p[i] - self.track - self.tops[i] })
-            .collect();
+        let now: Vec<f64> =
+            (0..n).map(|i| if self.resting { 0.0 } else { self.p[i] - self.track - self.tops[i] }).collect();
         self.shown_history.push_back((self.clock, now));
         let keep = MAX_DELAY_LINES as f64 * DISPLAY_DELAY_PER_LINE_S + 0.1;
         while self.shown_history.len() > 2 && self.shown_history[1].0 < self.clock - keep {
@@ -398,7 +398,6 @@ impl Chain {
         }
         self.resting = true;
     }
-
 }
 
 #[cfg(test)]
@@ -425,7 +424,7 @@ mod tests {
         let mut c = chain();
         c.set_head(3, false);
         let mut out = vec![0f32; 14];
-        let mut peak = vec![0f64; 14];
+        let mut peak = [0f64; 14];
         for f in 0..300 {
             let t = f as f64 / 120.0;
             let track = -210.0 * ease(t / 0.8) - 210.0 * 2.0;
@@ -437,7 +436,7 @@ mod tests {
                 peak[i] = peak[i].max(out[i] as f64);
             }
         }
-        println!("peak lag: {:?}", &peak.iter().map(|p| p.round()).collect::<Vec<_>>());
+        println!("peak lag: {:?}", peak.iter().map(|p| p.round()).collect::<Vec<_>>());
         assert!(peak[4] > 3.0, "the next line lags");
         assert!(peak[7] > peak[4], "farther lags more");
         assert!(peak[2].abs() < peak[4], "the leading side stays close");
@@ -451,7 +450,7 @@ mod tests {
         let mut track = 0.0f64;
         for f in 0..900 {
             if f % 40 == 0 {
-                c.set_head(((f / 40) % 10) as i32, f % 200 == 0);
+                c.set_head((f / 40) % 10, f % 200 == 0);
             }
             track -= if (f / 40) % 2 == 0 { 3.0 } else { -2.0 };
             c.step(1.0 / 120.0, track as f32, &mut out);

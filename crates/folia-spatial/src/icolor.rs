@@ -59,11 +59,7 @@ fn blend_toward_mean(samples: &[Sample], centers: &mut [Cluster; 3]) {
     for c in centers.iter_mut() {
         let t = clamp_f(c.weight / total * MEAN_SHARE_KEEP, 0.0, 1.0);
         let mix = |m: i32, v: i32| clamp_i((m as f32 + (v - m) as f32 * t + 0.5) as i32, 0, 255);
-        c.color = rgb(
-            mix(mean[0], red(c.color)),
-            mix(mean[1], green(c.color)),
-            mix(mean[2], blue(c.color)),
-        );
+        c.color = rgb(mix(mean[0], red(c.color)), mix(mean[1], green(c.color)), mix(mean[2], blue(c.color)));
     }
 }
 
@@ -319,35 +315,68 @@ pub fn extract_clusters(pixels: &[u32], w: usize, h: usize) -> [Cluster; 3] {
 
 /// One bounded RGB histogram, independent of the area/mean-biased background clusters.
 /// Keep the actual album hue; reject isolated pixels instead of inventing saturation.
-pub fn cover_accent(pixels:&[i32])->u32 {
-    let mut bins=[[0u64;4];512];let mut total=0u64;
-    for &pixel in pixels{let c=pixel as u32;let a=(c>>24)as u64;if a<20{continue}
-        let r=(c>>16)&255;let g=(c>>8)&255;let b=c&255;
-        let at=((r>>5)*64+(g>>5)*8+(b>>5))as usize;
-        let bin=&mut bins[at];bin[0]+=a;bin[1]+=r as u64*a;bin[2]+=g as u64*a;bin[3]+=b as u64*a;total+=a;
+pub fn cover_accent(pixels: &[i32]) -> u32 {
+    let mut bins = [[0u64; 4]; 512];
+    let mut total = 0u64;
+    for &pixel in pixels {
+        let c = pixel as u32;
+        let a = (c >> 24) as u64;
+        if a < 20 {
+            continue;
+        }
+        let r = (c >> 16) & 255;
+        let g = (c >> 8) & 255;
+        let b = c & 255;
+        let at = ((r >> 5) * 64 + (g >> 5) * 8 + (b >> 5)) as usize;
+        let bin = &mut bins[at];
+        bin[0] += a;
+        bin[1] += r as u64 * a;
+        bin[2] += g as u64 * a;
+        bin[3] += b as u64 * a;
+        total += a;
     }
-    if total==0{return 0xff555555}
-    let minimum=(total/200).max(1);let mut best=-1f32;let mut result=0xff555555;
-    for bin in bins{if bin[0]<minimum{continue}
-        let r=(bin[1]/bin[0])as u32;let g=(bin[2]/bin[0])as u32;let b=(bin[3]/bin[0])as u32;
-        let hi=r.max(g).max(b)as f32/255.;let lo=r.min(g).min(b)as f32/255.;
-        let chroma=hi-lo;let saturation=chroma/hi.max(0.001);let share=bin[0]as f32/total as f32;
-        let score=chroma*saturation*(0.75+0.25*share.sqrt())+share*0.015;
-        if score>best{best=score;result=0xff000000|(r<<16)|(g<<8)|b;}
+    if total == 0 {
+        return 0xff555555;
+    }
+    let minimum = (total / 200).max(1);
+    let mut best = -1f32;
+    let mut result = 0xff555555;
+    for bin in bins {
+        if bin[0] < minimum {
+            continue;
+        }
+        let r = (bin[1] / bin[0]) as u32;
+        let g = (bin[2] / bin[0]) as u32;
+        let b = (bin[3] / bin[0]) as u32;
+        let hi = r.max(g).max(b) as f32 / 255.;
+        let lo = r.min(g).min(b) as f32 / 255.;
+        let chroma = hi - lo;
+        let saturation = chroma / hi.max(0.001);
+        let share = bin[0] as f32 / total as f32;
+        let score = chroma * saturation * (0.75 + 0.25 * share.sqrt()) + share * 0.015;
+        if score > best {
+            best = score;
+            result = 0xff000000 | (r << 16) | (g << 8) | b;
+        }
     }
     result
 }
 
-#[cfg(test)]mod accent_tests{
+#[cfg(test)]
+mod accent_tests {
     use super::*;
-    #[test]fn small_vivid_region_survives_neutral_background_and_outliers(){
-        let mut pixels=vec![0xff808080u32 as i32;4096];
-        pixels[..256].fill(0xffdf4b28u32 as i32);pixels[256]=0xff00ff00u32 as i32;
-        assert_eq!(cover_accent(&pixels),0xffdf4b28);
-        pixels[257]=0x000000ff;assert_eq!(cover_accent(&pixels),0xffdf4b28);
+    #[test]
+    fn small_vivid_region_survives_neutral_background_and_outliers() {
+        let mut pixels = vec![0xff808080u32 as i32; 4096];
+        pixels[..256].fill(0xffdf4b28u32 as i32);
+        pixels[256] = 0xff00ff00u32 as i32;
+        assert_eq!(cover_accent(&pixels), 0xffdf4b28);
+        pixels[257] = 0x000000ff;
+        assert_eq!(cover_accent(&pixels), 0xffdf4b28);
     }
-    #[test]fn neutral_and_empty_art_do_not_get_an_invented_hue(){
-        assert_eq!(cover_accent(&[0xff969696u32 as i32;32]),0xff969696);
-        assert_eq!(cover_accent(&[]),0xff555555);
+    #[test]
+    fn neutral_and_empty_art_do_not_get_an_invented_hue() {
+        assert_eq!(cover_accent(&[0xff969696u32 as i32; 32]), 0xff969696);
+        assert_eq!(cover_accent(&[]), 0xff555555);
     }
 }

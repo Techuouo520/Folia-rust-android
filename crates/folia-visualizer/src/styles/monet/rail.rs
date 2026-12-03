@@ -679,6 +679,7 @@ pub fn settling(rail: &Rail, now: Instant) -> bool {
 }
 
 /// The rail at `scene.time`, faded by the intro (`alpha`, `dy`).
+#[allow(clippy::too_many_arguments)]
 pub fn draw(
     frame: &mut Frame,
     place: Place,

@@ -1,5 +1,6 @@
 //! The scrolling lyrics' rows as a chain of springs, for com.lab.hv.LyricLagChain: the physics
 //! (chain.rs), one instance per lyrics view, all called on the UI thread.
+#![allow(clippy::missing_safety_doc)]
 
 mod chain;
 mod jni;
@@ -25,8 +26,13 @@ pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeDestroy(_env: Env, _c
 
 /// `tops`: each row's place on the track (px, top to bottom); `sources`: the line it belongs to.
 #[no_mangle]
-pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeSetRows(
-    env: Env, _class: JObject, handle: i64, tops: JObject, sources: JObject, row_height: f32,
+pub unsafe extern "system" fn Java_com_lab_hv_LyricLagChain_nativeSetRows(
+    env: Env,
+    _class: JObject,
+    handle: i64,
+    tops: JObject,
+    sources: JObject,
+    row_height: f32,
 ) {
     let Some(chain) = (unsafe { chain(handle) }) else { return };
     unsafe {
@@ -46,7 +52,11 @@ pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeSetRows(
 
 #[no_mangle]
 pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeSetHead(
-    _env: Env, _class: JObject, handle: i64, head: i32, rigid: i32,
+    _env: Env,
+    _class: JObject,
+    handle: i64,
+    head: i32,
+    rigid: i32,
 ) {
     if let Some(chain) = unsafe { chain(handle) } {
         chain.set_head(head, rigid != 0);
@@ -69,8 +79,13 @@ pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeReset(_env: Env, _cla
 
 /// Moves on by `dt` with the track at `track`, writing each row's offset into `out`. 1 at rest.
 #[no_mangle]
-pub extern "system" fn Java_com_lab_hv_LyricLagChain_nativeStep(
-    env: Env, _class: JObject, handle: i64, dt: f32, track: f32, out: JObject,
+pub unsafe extern "system" fn Java_com_lab_hv_LyricLagChain_nativeStep(
+    env: Env,
+    _class: JObject,
+    handle: i64,
+    dt: f32,
+    track: f32,
+    out: JObject,
 ) -> i32 {
     let Some(chain) = (unsafe { chain(handle) }) else { return 1 };
     unsafe {

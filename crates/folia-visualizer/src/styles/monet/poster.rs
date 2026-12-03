@@ -37,7 +37,9 @@ pub struct Cache {
 
 impl Cache {
     pub(super) fn needs_frame(&self, now: Instant) -> bool {
-        self.pin.editing.is_some() || self.rail.needs_frame(now) || self.gpu.as_ref().is_some_and(|r| r.borrow().pending())
+        self.pin.editing.is_some()
+            || self.rail.needs_frame(now)
+            || self.gpu.as_ref().is_some_and(|r| r.borrow().pending())
     }
 
     pub(crate) fn gpu_enabled(&self) -> bool {
@@ -154,9 +156,12 @@ fn foreground(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, layout: &
     let time = scene.time;
     if scene.monet.native_ticker {
         cache.ticker_bounds = Some([
-            layout.rail.x + layout.glow, layout.rail.y,
-            layout.rail.width - 2. * layout.glow, layout.rail.height,
-            layout.lyric_px, layout.translation_px,
+            layout.rail.x + layout.glow,
+            layout.rail.y,
+            layout.rail.width - 2. * layout.glow,
+            layout.rail.height,
+            layout.lyric_px,
+            layout.translation_px,
         ]);
     } else {
         let rail_p = intro(time, 0.65, 1.2);
@@ -165,11 +170,11 @@ fn foreground(scene: &Scene<'_>, cache: &mut Cache, frame: &mut Frame, layout: &
     if !scene.monet.shell_capsule
         && let Some(capsule) = layout.capsule
     {
-        description(frame, scene, &layout, capsule, intro(time, 0.95, 1.0));
+        description(frame, scene, layout, capsule, intro(time, 0.95, 1.0));
     }
     let square = values.choice(manifest, "portraitStyle") == "square";
     let hanger = values.flag(manifest, "showPortraitDragHanger");
-    portrait(frame, scene, cache, &layout, place, square, hanger);
+    portrait(frame, scene, cache, layout, place, square, hanger);
     if values.flag(manifest, "showAudioVisualization") {
         let progress = intro(time, 0.8, 1.2);
         let rect = Rectangle { y: layout.audio.y + 15.0 * (1.0 - progress), ..layout.audio };
@@ -190,8 +195,12 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
     let title_key = TitleKey {
         rows: layout.title_rows,
         ink: RasterKey {
-            text: title.to_owned(), px: layout.title_px.to_bits(), height: line_height.to_bits(),
-            width: layout.header_width.to_bits(), density: density.to_bits(), font: title_font,
+            text: title.to_owned(),
+            px: layout.title_px.to_bits(),
+            height: line_height.to_bits(),
+            width: layout.header_width.to_bits(),
+            density: density.to_bits(),
+            font: title_font,
             rgba: title_ink.into_rgba8(),
         },
         shadow: title_shadow.into_rgba8(),
@@ -201,8 +210,11 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
     if cache.title.as_ref().is_none_or(|(key, _)| key != &title_key) {
         let labels = if layout.title_rows == 1 {
             vec![truncate(title, layout.title_px, title_font, layout.header_width)]
-        } else { title_rows(title, layout.title_px, layout.header_width, title_font) };
-        let rows = labels.into_iter()
+        } else {
+            title_rows(title, layout.title_px, layout.header_width, title_font)
+        };
+        let rows = labels
+            .into_iter()
             .map(|text| TitleRow {
                 ink: text::raster(&text, layout.title_px, line_height, title_font, title_ink, density),
                 shadow: text::raster(&text, layout.title_px, line_height, title_font, title_shadow, density),
@@ -295,7 +307,9 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
             ink::masked(frame, place, pen, color(theme.primary, title_p), band, &ink::opaque);
         }
     }
-    if layout.album.height <= 0.0 { return; }
+    if layout.album.height <= 0.0 {
+        return;
+    }
     let original = scene.album.trim();
     let album = match &cache.album {
         Some((name, width, shown)) if name == original && *width == layout.header_width => shown,
@@ -307,8 +321,12 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
     };
     let album_ink = color(theme.secondary, 1.0);
     let album_key = RasterKey {
-        text: album.to_owned(), px: 14.0_f32.to_bits(), height: 20.0_f32.to_bits(),
-        width: layout.header_width.to_bits(), density: density.to_bits(), font: iced_core::Font::DEFAULT,
+        text: album.to_owned(),
+        px: 14.0_f32.to_bits(),
+        height: 20.0_f32.to_bits(),
+        width: layout.header_width.to_bits(),
+        density: density.to_bits(),
+        font: iced_core::Font::DEFAULT,
         rgba: album_ink.into_rgba8(),
     };
     if cache.album_raster.as_ref().is_none_or(|(key, _)| key != &album_key) {
@@ -326,7 +344,12 @@ fn heading(frame: &mut Frame, scene: &Scene<'_>, cache: &mut Cache, layout: &Lay
 
 // Keep the original opaque mask's thresholds, clipping and per-copy alpha compositing.
 fn raster_copies(
-    frame: &mut Frame, place: Place, raster: &Raster, at: Point, clip: Rectangle, opacity: f32,
+    frame: &mut Frame,
+    place: Place,
+    raster: &Raster,
+    at: Point,
+    clip: Rectangle,
+    opacity: f32,
     offsets: &[(f32, f32)],
 ) {
     if clip.width <= 0.0 || clip.height <= 0.0 || opacity <= 0.002 {

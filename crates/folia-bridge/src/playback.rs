@@ -11,8 +11,8 @@ use folia_omni::{PrefetchPlan, PrefetchPolicy};
 use folia_player::{Player, PlayerError, PlayerState};
 use parking_lot::Mutex;
 
-use crate::{BridgeError, LibraryTrack, PlaybackIssue, PlaybackSnapshot, RepeatMode, TransportState};
 use crate::online::{AudioFailure, AudioFn, PrefetchFn};
+use crate::{BridgeError, LibraryTrack, PlaybackIssue, PlaybackSnapshot, RepeatMode, TransportState};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued {
@@ -59,20 +59,24 @@ impl Queued {
             provider: self.provider.clone(),
             online_id: self.online_id.clone(),
             cover_url: self.cover_url.clone(),
-            source_metadata: self.online_info.as_ref()
-                .and_then(|info| serde_json::to_string(info).ok()).unwrap_or_default(),
+            source_metadata: self
+                .online_info
+                .as_ref()
+                .and_then(|info| serde_json::to_string(info).ok())
+                .unwrap_or_default(),
         }
     }
 
     fn core_track(&self) -> Track {
         Track {
-            id: self.id, path: self.path.clone(), title: self.title.clone(),
+            id: self.id,
+            path: self.path.clone(),
+            title: self.title.clone(),
             artist: (!self.artist.is_empty()).then(|| self.artist.clone()),
             album: (!self.album.is_empty()).then(|| self.album.clone()),
             duration: self.duration,
-            online: (!self.online_id.is_empty()).then(|| OnlineId {
-                provider: self.provider.clone(), id: self.online_id.clone(),
-            }),
+            online: (!self.online_id.is_empty())
+                .then(|| OnlineId { provider: self.provider.clone(), id: self.online_id.clone() }),
             online_info: self.online_info.clone(),
             cover_url: (!self.cover_url.is_empty()).then(|| self.cover_url.clone()),
             ..Track::default()
@@ -83,8 +87,14 @@ impl Queued {
 type AudioFetch = Arc<AudioFn>;
 type LyricsFetch = Arc<dyn Fn(&str, &str) -> Result<Option<Lyrics>, String> + Send + Sync>;
 
-#[derive(serde::Serialize,serde::Deserialize)]
-struct ResumeState { version:u8, tracks:Vec<Queued>, index:usize, position:f64, repeat:Repeat }
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ResumeState {
+    version: u8,
+    tracks: Vec<Queued>,
+    index: usize,
+    position: f64,
+    repeat: Repeat,
+}
 
 #[derive(Clone, Copy, Debug)]
 enum FailureDirection {
@@ -161,18 +171,26 @@ impl Playback {
             lyrics_failed: false,
             audio_fetch,
             lyrics_fetch,
-            checkpoint, last_save:std::time::Instant::now(),
+            checkpoint,
+            last_save: std::time::Instant::now(),
             last_checkpoint: None,
-            position_on_load:0.0, restored:false, want_play:false, recovering:false,
+            position_on_load: 0.0,
+            restored: false,
+            want_play: false,
+            recovering: false,
         }
     }
 
     fn restore(&mut self) {
-        let loaded=std::fs::read(&self.checkpoint).ok().and_then(|bytes|serde_json::from_slice::<ResumeState>(&bytes).ok());
-        if let Some(saved)=loaded.filter(|s|s.version==1 && s.index<s.tracks.len() && s.position.is_finite()) {
-            self.queue.replace(saved.tracks,saved.index);self.queue.repeat=saved.repeat;
-            self.position_on_load=saved.position.max(0.0);self.restored=true;self.want_play=false;
-            self.generation=self.generation.wrapping_add(1);
+        let loaded =
+            std::fs::read(&self.checkpoint).ok().and_then(|bytes| serde_json::from_slice::<ResumeState>(&bytes).ok());
+        if let Some(saved) = loaded.filter(|s| s.version == 1 && s.index < s.tracks.len() && s.position.is_finite()) {
+            self.queue.replace(saved.tracks, saved.index);
+            self.queue.repeat = saved.repeat;
+            self.position_on_load = saved.position.max(0.0);
+            self.restored = true;
+            self.want_play = false;
+            self.generation = self.generation.wrapping_add(1);
         }
     }
     fn save(&mut self, force: bool) {
@@ -223,9 +241,9 @@ impl Playback {
             match std::fs::remove_file(path) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(BridgeError::Playback {
-                    reason: format!("cannot clear saved playback: {error}"),
-                }),
+                Err(error) => {
+                    return Err(BridgeError::Playback { reason: format!("cannot clear saved playback: {error}") });
+                }
             }
         }
         // An empty marker avoids repeating filesystem work while the queue stays empty.
@@ -235,7 +253,9 @@ impl Playback {
 
     // Mutate queue ownership on the playback thread without restarting the current decoder.
     fn enqueue_next(&mut self, tracks: Vec<LibraryTrack>) -> Result<(), BridgeError> {
-        if tracks.is_empty() { return Ok(()); }
+        if tracks.is_empty() {
+            return Ok(());
+        }
         let current = self.queue.current_index();
         let mut queued = self.queue.items().to_vec();
         let at = current.map_or(0, |i| i + 1);
@@ -282,8 +302,9 @@ impl Playback {
             Command::Play(reply) => reply_send(reply, self.play()),
             Command::Pause(reply) => reply_send(reply, self.pause()),
             Command::Seek { seconds, owner, reply } => {
-                let current = owner.is_none_or(|(generation, index)| self.generation == generation
-                    && self.queue.current_index().is_some_and(|i| as_i32(i) == index));
+                let current = owner.is_none_or(|(generation, index)| {
+                    self.generation == generation && self.queue.current_index().is_some_and(|i| as_i32(i) == index)
+                });
                 reply_send(reply, if current { self.seek(seconds) } else { Ok(()) });
             }
             Command::Stop(reply) => reply_send(reply, self.stop()),
@@ -318,16 +339,21 @@ impl Playback {
             Command::Lyrics(reply) => reply_send(reply, Ok(self.lyric_view())),
             #[cfg(target_os = "android")]
             Command::RequestLyrics { id, provider, online_id, retry } => {
-                if self.queue.current().is_some_and(|track| {
-                    track.id == id && track.provider == provider && track.online_id == online_id
-                }) {
+                if self
+                    .queue
+                    .current()
+                    .is_some_and(|track| track.id == id && track.provider == provider && track.online_id == online_id)
+                {
                     self.ensure_lyrics(retry);
                 }
             }
             Command::Loaded { token, request, result } => self.loaded(token, request, result),
             Command::LyricsReady { token, generation, id, result }
-                if token == self.token && generation == self.lyrics_generation => self.store_lyrics(id, result),
-            Command::LyricsReady { .. } => {},
+                if token == self.token && generation == self.lyrics_generation =>
+            {
+                self.store_lyrics(id, result)
+            }
+            Command::LyricsReady { .. } => {}
             Command::Shutdown => {}
         }
     }
@@ -345,7 +371,9 @@ impl Playback {
         }
         let start = queue_index(start, tracks.len())?;
         self.failure_direction = FailureDirection::Forward;
-        self.restored=false;self.position_on_load=0.0;self.want_play=true;
+        self.restored = false;
+        self.position_on_load = 0.0;
+        self.want_play = true;
         self.failures = 0;
         self.queue.replace(tracks.iter().map(Queued::from_track).collect(), start);
         self.generation = self.generation.wrapping_add(1);
@@ -353,8 +381,10 @@ impl Playback {
     }
 
     fn play(&mut self) -> Result<(), BridgeError> {
-        self.want_play=true;
-        if self.loading {return Ok(())}
+        self.want_play = true;
+        if self.loading {
+            return Ok(());
+        }
         match self.player.as_ref().map(Player::status).map(|status| status.state) {
             Some(PlayerState::Paused) => {
                 self.ensure_player()?.resume();
@@ -370,7 +400,7 @@ impl Playback {
     }
 
     fn pause(&mut self) -> Result<(), BridgeError> {
-        self.want_play=false;
+        self.want_play = false;
         if let Some(player) = self.player.as_ref() {
             player.pause();
             tracing::info!("playback paused");
@@ -379,11 +409,16 @@ impl Playback {
     }
 
     fn seek(&mut self, seconds: f64) -> Result<(), BridgeError> {
-        if !seconds.is_finite(){return Err(BridgeError::Playback{reason:"invalid seek position".into()})}
+        if !seconds.is_finite() {
+            return Err(BridgeError::Playback { reason: "invalid seek position".into() });
+        }
         let seconds = seconds.max(0.0);
         self.position_on_load = seconds;
         self.prefetch_ready = false;
-        if self.restored || self.loading {self.position_on_load=seconds;return Ok(())}
+        if self.restored || self.loading {
+            self.position_on_load = seconds;
+            return Ok(());
+        }
         self.ensure_player()?.seek(seconds);
         tracing::info!(seconds, "seek");
         Ok(())
@@ -396,9 +431,12 @@ impl Playback {
         self.prefetch_ready = false;
         self.issue = None;
         self.failure_direction = FailureDirection::Forward;
-        self.token=self.token.wrapping_add(1);self.loading=false;self.want_play=false;
+        self.token = self.token.wrapping_add(1);
+        self.loading = false;
+        self.want_play = false;
         self.lyrics_loading = false;
-        self.restored=true;self.position_on_load=0.0;
+        self.restored = true;
+        self.position_on_load = 0.0;
         if let Some(player) = self.player.as_ref() {
             player.stop();
         }
@@ -439,7 +477,9 @@ impl Playback {
     fn set_volume(&mut self, volume: f32) -> Result<(), BridgeError> {
         let volume = volume.clamp(0.0, 1.0);
         self.volume = volume;
-        if let Some(player)=self.player.as_ref(){player.set_volume(volume);}
+        if let Some(player) = self.player.as_ref() {
+            player.set_volume(volume);
+        }
         tracing::info!(volume, "volume set");
         Ok(())
     }
@@ -454,14 +494,18 @@ impl Playback {
     }
 
     fn next(&mut self) -> Result<(), BridgeError> {
-        self.restored=false;self.position_on_load=0.0;self.want_play=true;
+        self.restored = false;
+        self.position_on_load = 0.0;
+        self.want_play = true;
         self.failures = 0;
         self.advance(false)
     }
 
     fn previous(&mut self) -> Result<(), BridgeError> {
         if self.queue.back().is_some() {
-            self.restored=false;self.position_on_load=0.0;self.want_play=true;
+            self.restored = false;
+            self.position_on_load = 0.0;
+            self.want_play = true;
             self.failures = 0;
             self.failure_direction = FailureDirection::Backward;
             self.start_current()
@@ -472,7 +516,9 @@ impl Playback {
     }
 
     fn play_index(&mut self, index: i32) -> Result<(), BridgeError> {
-        self.restored=false;self.position_on_load=0.0;self.want_play=true;
+        self.restored = false;
+        self.position_on_load = 0.0;
+        self.want_play = true;
         let selected = queue_index(index, self.queue.items().len())?;
         if self.queue.select(selected).is_none() {
             return bad_index(index).map(|_| ());
@@ -507,7 +553,8 @@ impl Playback {
         self.commit_audio_cache();
         let status = self.player.as_ref().map(Player::status);
         if let Some(status) = status {
-            if !self.loading && !self.player.as_ref().is_some_and(Player::is_buffering)
+            if !self.loading
+                && !self.player.as_ref().is_some_and(Player::is_buffering)
                 && ((status.state == PlayerState::Playing && status.position > self.position_on_load)
                     || status.state == PlayerState::Ended)
             {
@@ -515,15 +562,21 @@ impl Playback {
                 self.prefetch_ready = true;
             }
             if status.state == PlayerState::Failed {
-                let failed = self.active_input.as_ref().filter(|input| {
-                    input.download.as_ref().is_some_and(|download| download.progress().2.is_some())
-                }).map(|input| input.path.clone());
+                let failed = self
+                    .active_input
+                    .as_ref()
+                    .filter(|input| input.download.as_ref().is_some_and(|download| download.progress().2.is_some()))
+                    .map(|input| input.path.clone());
                 if let Some(path) = failed {
-                    if !self.failed_inputs.contains(&path) { self.failed_inputs.push(path); }
+                    if !self.failed_inputs.contains(&path) {
+                        self.failed_inputs.push(path);
+                    }
                     self.position_on_load = status.position;
                     self.active_input = None;
                     self.prefetch_ready = false;
-                    if let Some(player) = &self.player { player.stop(); }
+                    if let Some(player) = &self.player {
+                        player.stop();
+                    }
                     if !self.want_play {
                         self.stop_failed_track();
                         return Ok(());
@@ -540,24 +593,36 @@ impl Playback {
             Some(PlayerState::Failed) => {
                 // Recover the same song/position once after a native route disconnect.
                 if self.recovering {
-                    self.position_on_load=self.player.as_ref().map(|p|p.status().position).unwrap_or(self.position_on_load);
-                    self.player=None;self.restored=true;self.want_play=false;self.loading=false;return Ok(())
+                    self.position_on_load =
+                        self.player.as_ref().map(|p| p.status().position).unwrap_or(self.position_on_load);
+                    self.player = None;
+                    self.restored = true;
+                    self.want_play = false;
+                    self.loading = false;
+                    return Ok(());
                 }
-                self.position_on_load=self.player.as_ref().map(|p|p.status().position).unwrap_or(0.0);
-                self.player=None;self.restored=true;self.recovering=true;self.start_current()
-            },
+                self.position_on_load = self.player.as_ref().map(|p| p.status().position).unwrap_or(0.0);
+                self.player = None;
+                self.restored = true;
+                self.recovering = true;
+                self.start_current()
+            }
             _ => Ok(()),
         }
     }
 
     fn advance(&mut self, finished: bool) -> Result<(), BridgeError> {
         self.failure_direction = FailureDirection::Forward;
-        if finished { self.failures = 0; }
-        self.restored=false;self.position_on_load=0.0;self.want_play=true;
+        if finished {
+            self.failures = 0;
+        }
+        self.restored = false;
+        self.position_on_load = 0.0;
+        self.want_play = true;
         if self.queue.advance(finished).is_some() {
             self.start_current()
         } else {
-            self.want_play=false;
+            self.want_play = false;
             tracing::info!("playback reached the end of the queue");
             Ok(())
         }
@@ -605,8 +670,12 @@ impl Playback {
             tracing::info!("play ignored because the queue is empty");
             return Err(BridgeError::Playback { reason: "queue is empty".into() });
         };
-        if !self.restored {self.position_on_load=0.0;self.want_play=true;self.recovering=false;}
-        self.restored=false;
+        if !self.restored {
+            self.position_on_load = 0.0;
+            self.want_play = true;
+            self.recovering = false;
+        }
+        self.restored = false;
         self.cancel_audio();
         self.active_input = None;
         self.failed_inputs.clear();
@@ -623,8 +692,9 @@ impl Playback {
         if track.online_id.is_empty() && track.path.is_file() {
             tracing::info!(title = %track.title, path = %track.path.display(), "playing");
             self.loading = false;
-            let position=self.position_on_load;let playing=self.want_play;
-            self.ensure_player()?.load_at(&track.path,position,playing);
+            let position = self.position_on_load;
+            let playing = self.want_play;
+            self.ensure_player()?.load_at(&track.path, position, playing);
             self.spawn_lyrics(&track);
             return Ok(());
         }
@@ -638,7 +708,9 @@ impl Playback {
     }
 
     fn cancel_audio(&mut self) {
-        if let Some(cancelled) = self.audio_cancel.take() { cancelled.store(true, Ordering::Release); }
+        if let Some(cancelled) = self.audio_cancel.take() {
+            cancelled.store(true, Ordering::Release);
+        }
         self.audio_request = self.audio_request.wrapping_add(1);
     }
 
@@ -677,10 +749,11 @@ impl Playback {
         match result {
             Ok(input) => {
                 self.loading = false;
-                let position=self.position_on_load;let playing=self.want_play;
+                let position = self.position_on_load;
+                let playing = self.want_play;
                 match self.ensure_player() {
                     Ok(player) => {
-                        player.load_input_at(input.clone(),position,playing);
+                        player.load_input_at(input.clone(), position, playing);
                         self.active_input = Some(input);
                         self.commit_audio_cache();
                         tracing::info!("online audio prefix ready");
@@ -699,7 +772,9 @@ impl Playback {
                 self.issue = Some(PlaybackIssue::CustomSourceUnavailable);
                 self.stop_failed_track();
             }
-            Err(AudioFailure::Cancelled) => { self.loading = false; }
+            Err(AudioFailure::Cancelled) => {
+                self.loading = false;
+            }
             Err(AudioFailure::Other(error)) => {
                 tracing::warn!(error, "audio download failed");
                 self.loading = false;
@@ -713,17 +788,23 @@ impl Playback {
     fn commit_audio_cache(&mut self) {
         let Some(input) = &self.active_input else { return };
         let Some(track) = self.queue.current_mut() else { return };
-        if track.online_id.is_empty() || track.path == input.path { return; }
+        if track.online_id.is_empty() || track.path == input.path {
+            return;
+        }
         let complete = input.download.as_ref().is_none_or(|download| {
             let (_, done, error) = download.progress();
             done && error.is_none()
         });
         // A progressive input names its final cache file; the reader owns the unfinished file.
-        if complete && input.path.is_file() { track.path = input.path.clone(); }
+        if complete && input.path.is_file() {
+            track.path = input.path.clone();
+        }
     }
 
     fn refresh_prefetch(&self) {
-        let ready = self.prefetch_ready && self.want_play && !self.loading
+        let ready = self.prefetch_ready
+            && self.want_play
+            && !self.loading
             && !self.player.as_ref().is_some_and(Player::is_buffering);
         let tracks = if ready {
             folia_omni::prefetch_indices_with_policy(
@@ -732,9 +813,14 @@ impl Playback {
                 self.queue.repeat,
                 self.prefetch_policy,
             )
-            .into_iter().filter_map(|index| self.queue.items().get(index))
-            .filter(|track| !track.online_id.is_empty()).map(Queued::core_track).collect()
-        } else { Vec::new() };
+            .into_iter()
+            .filter_map(|index| self.queue.items().get(index))
+            .filter(|track| !track.online_id.is_empty())
+            .map(Queued::core_track)
+            .collect()
+        } else {
+            Vec::new()
+        };
         (self.prefetch)(PrefetchPlan { tracks, quality: self.quality });
     }
 
@@ -840,7 +926,9 @@ impl Playback {
     }
 
     fn ensure_player(&mut self) -> Result<&Player, BridgeError> {
-        if self.player.as_ref().is_some_and(|p|p.status().state==PlayerState::Failed){self.player=None;}
+        if self.player.as_ref().is_some_and(|p| p.status().state == PlayerState::Failed) {
+            self.player = None;
+        }
         if self.player.is_none() {
             let player = Player::new().map_err(play_err)?;
             player.set_volume(self.volume);
@@ -854,9 +942,16 @@ impl Playback {
     fn snapshot(&self) -> PlaybackSnapshot {
         let status = self.player.as_ref().map(Player::status);
         let current = self.queue.current();
-        let state = if (self.restored || self.loading) && !self.want_play {PlayerState::Paused}
-            else {status.map(|item| item.state).unwrap_or(PlayerState::Idle)};
-        let position = if self.restored || self.loading {self.position_on_load} else {status.map(|item| item.position).unwrap_or(0.0)};
+        let state = if (self.restored || self.loading) && !self.want_play {
+            PlayerState::Paused
+        } else {
+            status.map(|item| item.state).unwrap_or(PlayerState::Idle)
+        };
+        let position = if self.restored || self.loading {
+            self.position_on_load
+        } else {
+            status.map(|item| item.position).unwrap_or(0.0)
+        };
         let decoded = status.map(|item| item.duration).unwrap_or(0.0);
         let (track_id, title, artist, album, path, queued_duration) = match current {
             Some(track) => (
@@ -889,43 +984,92 @@ impl Playback {
             provider: current.map(|track| track.provider.clone()).unwrap_or_default(),
             online_id: current.map(|track| track.online_id.clone()).unwrap_or_default(),
             cover_url: current.map(|track| track.cover_url.clone()).unwrap_or_default(),
-            current_lyric: self.lyrics.as_ref()
+            current_lyric: self
+                .lyrics
+                .as_ref()
                 .filter(|(id, lyrics)| Some(*id) == current.map(|track| track.id) && !lyrics.lines.is_empty())
-                .map(|(_, lyrics)| folia_lyrics::active_line(&lyrics.lines, position)
-                    .map(|index| lyrics.lines[index].text.clone()).unwrap_or_default()),
+                .map(|(_, lyrics)| {
+                    folia_lyrics::active_line(&lyrics.lines, position)
+                        .map(|index| lyrics.lines[index].text.clone())
+                        .unwrap_or_default()
+                }),
             issue: self.issue,
         }
     }
 }
 
 enum Command {
-    EnqueueNext { tracks: Vec<LibraryTrack>, reply: Sender<Result<(), BridgeError>> },
-    RemoveQueueItem { index: i32, reply: Sender<Result<(), BridgeError>> },
-    PlayAll { tracks: Vec<LibraryTrack>, start: i32, reply: Sender<Result<(), BridgeError>> },
+    EnqueueNext {
+        tracks: Vec<LibraryTrack>,
+        reply: Sender<Result<(), BridgeError>>,
+    },
+    RemoveQueueItem {
+        index: i32,
+        reply: Sender<Result<(), BridgeError>>,
+    },
+    PlayAll {
+        tracks: Vec<LibraryTrack>,
+        start: i32,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     Play(Sender<Result<(), BridgeError>>),
     Pause(Sender<Result<(), BridgeError>>),
-    Seek { seconds: f64, owner: Option<(i64,i32)>, reply: Sender<Result<(), BridgeError>> },
+    Seek {
+        seconds: f64,
+        owner: Option<(i64, i32)>,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     Stop(Sender<Result<(), BridgeError>>),
     ClearQueue(Sender<Result<(), BridgeError>>),
-    SetVolume { volume: f32, reply: Sender<Result<(), BridgeError>> },
+    SetVolume {
+        volume: f32,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     Volume(Sender<Result<f32, BridgeError>>),
     Status(Sender<Result<PlaybackSnapshot, BridgeError>>),
     Next(Sender<Result<(), BridgeError>>),
     Previous(Sender<Result<(), BridgeError>>),
-    PlayIndex { index: i32, reply: Sender<Result<(), BridgeError>> },
-    SetRepeat { mode: RepeatMode, reply: Sender<Result<(), BridgeError>> },
+    PlayIndex {
+        index: i32,
+        reply: Sender<Result<(), BridgeError>>,
+    },
+    SetRepeat {
+        mode: RepeatMode,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     CycleRepeat(Sender<Result<RepeatMode, BridgeError>>),
     Queue(Sender<Result<Vec<LibraryTrack>, BridgeError>>),
-    PlayTracks { tracks: Vec<LibraryTrack>, start: i32, reply: Sender<Result<(), BridgeError>> },
-    SetQuality { quality: AudioQuality, reply: Sender<Result<(), BridgeError>> },
+    PlayTracks {
+        tracks: Vec<LibraryTrack>,
+        start: i32,
+        reply: Sender<Result<(), BridgeError>>,
+    },
+    SetQuality {
+        quality: AudioQuality,
+        reply: Sender<Result<(), BridgeError>>,
+    },
     SetPrefetchPolicy(PrefetchPolicy),
     SetPowerSave(bool),
     Lyrics(Sender<Result<crate::LyricSnapshot, BridgeError>>),
     #[cfg(target_os = "android")]
-    RequestLyrics { id: i64, provider: String, online_id: String, retry: bool },
+    RequestLyrics {
+        id: i64,
+        provider: String,
+        online_id: String,
+        retry: bool,
+    },
     Shutdown,
-    Loaded { token: u64, request: u64, result: Result<AudioInput, AudioFailure> },
-    LyricsReady { token: u64, generation: u64, id: i64, result: Result<Option<Lyrics>, String> },
+    Loaded {
+        token: u64,
+        request: u64,
+        result: Result<AudioInput, AudioFailure>,
+    },
+    LyricsReady {
+        token: u64,
+        generation: u64,
+        id: i64,
+        result: Result<Option<Lyrics>, String>,
+    },
 }
 
 #[cfg(target_os = "android")]
@@ -935,18 +1079,37 @@ type MonetFeed = Arc<Mutex<Option<Arc<crate::monet::Input>>>>;
 impl Playback {
     fn publish_monet(&self, feed: &MonetFeed) {
         let mut slot = feed.lock();
-        let Some(track) = self.queue.current() else { *slot = None; return };
+        let Some(track) = self.queue.current() else {
+            *slot = None;
+            return;
+        };
         let lyrics = self.lyrics.as_ref().map(|(_, lyrics)| lyrics);
         let player = self.player.as_ref().filter(|_| !self.restored && !self.loading);
-        let same = slot.as_ref().is_some_and(|old| old.token == self.token &&
-            std::path::Path::new(&old.track.path) == track.path &&
-            old.lyrics_failed == self.lyrics_failed && old.position == self.position_on_load &&
-            match (&old.clock, player) { (Some(c), Some(p)) => c.belongs_to(p), (None,None) => true, _ => false } &&
-            match (&old.lyrics, lyrics) { (Some(a),Some(b)) => Arc::ptr_eq(a,b), (None,None) => true, _ => false });
+        let same = slot.as_ref().is_some_and(|old| {
+            old.token == self.token
+                && std::path::Path::new(&old.track.path) == track.path
+                && old.lyrics_failed == self.lyrics_failed
+                && old.position == self.position_on_load
+                && match (&old.clock, player) {
+                    (Some(c), Some(p)) => c.belongs_to(p),
+                    (None, None) => true,
+                    _ => false,
+                }
+                && match (&old.lyrics, lyrics) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                }
+        });
         if !same {
-            *slot = Some(Arc::new(crate::monet::Input { token: self.token, track: track.to_track(),
-                lyrics: lyrics.cloned(), lyrics_failed: self.lyrics_failed, position: self.position_on_load,
-                clock: player.map(Player::clock) }));
+            *slot = Some(Arc::new(crate::monet::Input {
+                token: self.token,
+                track: track.to_track(),
+                lyrics: lyrics.cloned(),
+                lyrics_failed: self.lyrics_failed,
+                position: self.position_on_load,
+                clock: player.map(Player::clock),
+            }));
         }
     }
 }
@@ -973,12 +1136,28 @@ impl PlaybackHost {
         let thread_commands = commands.clone();
         let thread = std::thread::Builder::new()
             .name("folia-playback".into())
-            .spawn(move || run(receiver, thread_commands, audio_fetch, lyrics_fetch, prefetch, checkpoint, #[cfg(target_os = "android")] publisher))
+            .spawn(move || {
+                run(
+                    receiver,
+                    thread_commands,
+                    audio_fetch,
+                    lyrics_fetch,
+                    prefetch,
+                    checkpoint,
+                    #[cfg(target_os = "android")]
+                    publisher,
+                )
+            })
             .map_err(|error| {
                 tracing::error!(error = &error as &dyn std::error::Error, "cannot start the playback thread");
                 BridgeError::Playback { reason: error.to_string() }
             })?;
-        Ok(Self { commands: Mutex::new(Some(commands)), thread: Mutex::new(Some(thread)), #[cfg(target_os = "android")] monet })
+        Ok(Self {
+            commands: Mutex::new(Some(commands)),
+            thread: Mutex::new(Some(thread)),
+            #[cfg(target_os = "android")]
+            monet,
+        })
     }
 
     pub(crate) fn play_all(&self, tracks: Vec<LibraryTrack>, start: i32) -> Result<(), BridgeError> {
@@ -998,7 +1177,7 @@ impl PlaybackHost {
     }
 
     pub(crate) fn seek_queue_item(&self, seconds: f64, generation: i64, index: i32) -> Result<(), BridgeError> {
-        self.roundtrip(|reply| Command::Seek { seconds, owner: Some((generation,index)), reply })
+        self.roundtrip(|reply| Command::Seek { seconds, owner: Some((generation, index)), reply })
     }
 
     pub(crate) fn stop(&self) -> Result<(), BridgeError> {
@@ -1080,7 +1259,9 @@ impl PlaybackHost {
     }
 
     #[cfg(target_os = "android")]
-    pub(crate) fn monet_input(&self) -> Option<Arc<crate::monet::Input>> { self.monet.lock().clone() }
+    pub(crate) fn monet_input(&self) -> Option<Arc<crate::monet::Input>> {
+        self.monet.lock().clone()
+    }
 
     pub(crate) fn lyrics(&self) -> Result<crate::LyricSnapshot, BridgeError> {
         self.roundtrip(Command::Lyrics)
@@ -1145,13 +1326,29 @@ fn run(
         #[cfg(target_os = "android")]
         playback.publish_monet(&monet);
         match receiver.recv_timeout(std::time::Duration::from_millis(250)) {
-            Ok(Command::Shutdown)=>break,
-            Ok(command)=> {
-                let force=matches!(command,Command::Pause(_)|Command::Stop(_)|Command::Seek{..}|Command::PlayAll{..}|Command::PlayTracks{..}|Command::PlayIndex{..}|Command::Next(_)|Command::Previous(_)|Command::SetRepeat{..}|Command::EnqueueNext{..});
-                playback.dispatch(command);playback.save(force);
-            },
-            Err(mpsc::RecvTimeoutError::Timeout)=>{let _=playback.pump();playback.save(false);},
-            Err(mpsc::RecvTimeoutError::Disconnected)=>break,
+            Ok(Command::Shutdown) => break,
+            Ok(command) => {
+                let force = matches!(
+                    command,
+                    Command::Pause(_)
+                        | Command::Stop(_)
+                        | Command::Seek { .. }
+                        | Command::PlayAll { .. }
+                        | Command::PlayTracks { .. }
+                        | Command::PlayIndex { .. }
+                        | Command::Next(_)
+                        | Command::Previous(_)
+                        | Command::SetRepeat { .. }
+                        | Command::EnqueueNext { .. }
+                );
+                playback.dispatch(command);
+                playback.save(force);
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let _ = playback.pump();
+                playback.save(false);
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
     playback.save(true);

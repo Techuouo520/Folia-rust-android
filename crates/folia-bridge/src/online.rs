@@ -2,8 +2,8 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use folia_core::{AudioInput, AudioQuality, Lyrics, OnlineId, Track};
@@ -171,7 +171,9 @@ impl OnlineHost {
                 omni.restore_sources(folia_store::Store::at(source_config), source_data)
                     .map(|_| ())
                     .map_err(|error| folia_store::error_chain(&error))
-            }).await {
+            })
+            .await
+            {
                 Ok(result) => result,
                 Err(()) => Err("custom source initialization worker stopped".to_owned()),
             };
@@ -182,9 +184,12 @@ impl OnlineHost {
         });
         tracing::info!(providers = omni.providers().len(), "online runtime ready");
         Ok(Self {
-            omni, runtime, state: Arc::new(Mutex::new(State::new())),
+            omni,
+            runtime,
+            state: Arc::new(Mutex::new(State::new())),
             login_gate: Arc::new(tokio::sync::Mutex::new(())),
-            sources_ready, prefetch: Arc::new(Mutex::new(PrefetchState::default())),
+            sources_ready,
+            prefetch: Arc::new(Mutex::new(PrefetchState::default())),
         })
     }
 
@@ -369,31 +374,32 @@ impl OnlineHost {
                 if !current(&state, generation) {
                     return;
                 }
-                let state_now = match tokio::time::timeout(Duration::from_secs(15), omni.check_login(&provider, &qr.key)).await {
-                    Ok(Ok(state_now)) => {
-                        transient_errors = 0;
-                        state_now
-                    }
-                    Ok(Err(error @ (OmniError::Http(_) | OmniError::QqSocket(_)))) if transient_errors < 20 => {
-                        transient_errors += 1;
-                        tracing::debug!(provider, transient_errors, %error, "transient login poll error, retrying");
-                        tokio::time::sleep(Duration::from_millis(1200)).await;
-                        continue;
-                    }
-                    Err(_) if transient_errors < 20 => {
-                        transient_errors += 1;
-                        tokio::time::sleep(Duration::from_millis(1200)).await;
-                        continue;
-                    }
-                    Ok(Err(error)) => {
-                        fail_login_message(&state, generation, error.to_string());
-                        return;
-                    }
-                    Err(_) => {
-                        fail_login_message(&state, generation, "sign-in request timed out".to_owned());
-                        return;
-                    }
-                };
+                let state_now =
+                    match tokio::time::timeout(Duration::from_secs(15), omni.check_login(&provider, &qr.key)).await {
+                        Ok(Ok(state_now)) => {
+                            transient_errors = 0;
+                            state_now
+                        }
+                        Ok(Err(error @ (OmniError::Http(_) | OmniError::QqSocket(_)))) if transient_errors < 20 => {
+                            transient_errors += 1;
+                            tracing::debug!(provider, transient_errors, %error, "transient login poll error, retrying");
+                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                            continue;
+                        }
+                        Err(_) if transient_errors < 20 => {
+                            transient_errors += 1;
+                            tokio::time::sleep(Duration::from_millis(1200)).await;
+                            continue;
+                        }
+                        Ok(Err(error)) => {
+                            fail_login_message(&state, generation, error.to_string());
+                            return;
+                        }
+                        Err(_) => {
+                            fail_login_message(&state, generation, "sign-in request timed out".to_owned());
+                            return;
+                        }
+                    };
                 if !current(&state, generation) {
                     return;
                 }
@@ -803,7 +809,7 @@ fn signed_out() -> SessionView {
         provider: String::new(),
         user_id: String::new(),
         nickname: String::new(),
-                avatar_url: String::new(),
+        avatar_url: String::new(),
     }
 }
 
@@ -850,7 +856,9 @@ impl Drop for LoginRound {
 }
 
 async fn login_request<T>(
-    state: &Mutex<State>, generation: u64, seconds: u64,
+    state: &Mutex<State>,
+    generation: u64,
+    seconds: u64,
     request: impl Future<Output = Result<T, OmniError>>,
 ) -> Option<T> {
     match tokio::time::timeout(Duration::from_secs(seconds), request).await {

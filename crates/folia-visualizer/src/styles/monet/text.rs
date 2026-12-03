@@ -1,5 +1,6 @@
 // Monet's text through iced's shared font system: shaping with glyph positions, wrapping, and an italic line slanted
 // the way a browser synthesizes oblique for faces without an italic.
+#![allow(clippy::missing_const_for_thread_local)]
 
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -147,8 +148,9 @@ pub fn ink(shaped: &Shaped) -> Vec<(f32, f32)> {
 /// `text` wrapped at word boundaries to `width`, breaking inside a word only when it alone is wider.
 pub fn wrap(text: &str, px: f32, font: Font, width: f32) -> Vec<Row> {
     // Both the poster bounds and heading use this measurement every frame.
+    type WrapEntry = (String, f32, Font, f32, Vec<Row>);
     thread_local! {
-        static ROWS: std::cell::RefCell<std::collections::VecDeque<(String, f32, Font, f32, Vec<Row>)>> =
+        static ROWS: std::cell::RefCell<std::collections::VecDeque<WrapEntry>> =
             const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
     ROWS.with_borrow_mut(|rows| {

@@ -85,8 +85,7 @@ impl<'a, T> Critical<'a, T> {
 impl<T> Drop for Critical<'_, T> {
     fn drop(&mut self) {
         unsafe {
-            let f: ReleaseCriticalFn =
-                std::mem::transmute(function(self.env, RELEASE_PRIMITIVE_ARRAY_CRITICAL));
+            let f: ReleaseCriticalFn = std::mem::transmute(function(self.env, RELEASE_PRIMITIVE_ARRAY_CRITICAL));
             // 0: write the elements back (a no-op when they were not copied) and let go.
             f(self.env, self.array, self.elements as *mut c_void, 0);
         }

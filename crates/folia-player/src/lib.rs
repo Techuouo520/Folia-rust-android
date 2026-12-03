@@ -1,13 +1,13 @@
 // Audio playback: a decoder thread feeds a lock-free ring buffer that the device callback drains.
 
 mod analyser;
+pub mod bass;
 mod convert;
 mod decoder;
-pub mod bass;
-#[cfg(not(target_os="android"))]
+#[cfg(not(target_os = "android"))]
 mod output;
-#[cfg(target_os="android")]
-#[path="android_output.rs"]
+#[cfg(target_os = "android")]
+#[path = "android_output.rs"]
 mod output;
 mod shared;
 mod source;
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Sender};
 
-#[cfg(not(target_os="android"))]
+#[cfg(not(target_os = "android"))]
 use cpal::traits::StreamTrait;
 
 use crate::decoder::{Command, Decoder};
@@ -65,15 +65,25 @@ pub struct Status {
 
 /// Audio callback clock for renderers that must not wait on the command queue.
 #[derive(Clone)]
-pub struct PlaybackClock { shared:Arc<Shared>, rate:u32, analyser: Arc<std::sync::Mutex<Analyser>> }
+pub struct PlaybackClock {
+    shared: Arc<Shared>,
+    rate: u32,
+    analyser: Arc<std::sync::Mutex<Analyser>>,
+}
 impl PlaybackClock {
-    pub fn position(&self) -> f64 { timeline(&self.shared,self.rate).position }
-    pub fn is_playing(&self) -> bool { self.shared.state() == PlayerState::Playing }
-    pub fn belongs_to(&self, player: &Player) -> bool { Arc::ptr_eq(&self.shared, &player.shared) }
+    pub fn position(&self) -> f64 {
+        timeline(&self.shared, self.rate).position
+    }
+    pub fn is_playing(&self) -> bool {
+        self.shared.state() == PlayerState::Playing
+    }
+    pub fn belongs_to(&self, player: &Player) -> bool {
+        Arc::ptr_eq(&self.shared, &player.shared)
+    }
     pub fn spectrum(&self, wall_ms: f64) -> AudioFrame {
-        self.analyser.lock().map_or(AudioFrame::SILENT, |mut tap| {
-            *tap.frame(self.shared.state() == PlayerState::Playing, wall_ms)
-        })
+        self.analyser
+            .lock()
+            .map_or(AudioFrame::SILENT, |mut tap| *tap.frame(self.shared.state() == PlayerState::Playing, wall_ms))
     }
 }
 
@@ -112,7 +122,14 @@ impl Player {
             .spawn(move || decoder.run())
             .map_err(PlayerError::Thread)?;
         tracing::info!(rate = output.rate, channels = output.channels, "audio output opened");
-        Ok(Self { commands, shared, stream: output.stream, rate: output.rate, analyser: Arc::new(std::sync::Mutex::new(analyser)), input: Default::default() })
+        Ok(Self {
+            commands,
+            shared,
+            stream: output.stream,
+            rate: output.rate,
+            analyser: Arc::new(std::sync::Mutex::new(analyser)),
+            input: Default::default(),
+        })
     }
 
     /// The latest spectrum. `playing` selects analysis; otherwise the frame is the idle breath.
@@ -121,7 +138,9 @@ impl Player {
     }
 
     /// Starts playing `path` from the beginning.
-    pub fn load(&self, path: &Path) { self.load_at(path,0.0,true); }
+    pub fn load(&self, path: &Path) {
+        self.load_at(path, 0.0, true);
+    }
 
     pub fn load_at(&self, path: &Path, position: f64, playing: bool) {
         self.load_input_at(path.to_owned().into(), position, playing);
@@ -138,7 +157,7 @@ impl Player {
         self.shared.decoder_done.store(false, std::sync::atomic::Ordering::Release);
         self.shared.duration.store(0.0);
         self.shared.request_flush(position);
-        self.shared.set_state(if playing {PlayerState::Playing} else {PlayerState::Paused});
+        self.shared.set_state(if playing { PlayerState::Playing } else { PlayerState::Paused });
         self.run_stream(true);
         self.send(Command::Load(load));
     }
@@ -181,8 +200,11 @@ impl Player {
     }
 
     pub fn is_preparing(&self) -> bool {
-        self.input.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-            .preparing.load(std::sync::atomic::Ordering::Acquire)
+        self.input
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .preparing
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     fn prepare_input(&self, audio: Option<folia_core::AudioInput>, position: f64) -> Option<decoder::Load> {
@@ -199,7 +221,9 @@ impl Player {
         input.preparing = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let epoch = self.shared.command_epoch.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
         Some(decoder::Load {
-            audio, position, epoch,
+            audio,
+            position,
+            epoch,
             cancelled: input.cancelled.clone(),
             waiting: input.waiting.clone(),
             preparing: input.preparing.clone(),
@@ -226,7 +250,7 @@ impl Player {
     }
 
     pub fn status(&self) -> Status {
-        #[cfg(target_os="android")]
+        #[cfg(target_os = "android")]
         self.stream.maintain();
         self.timeline_status()
     }
@@ -241,11 +265,11 @@ impl Player {
 
     /// Read the playback clock without doing output-stream maintenance on render ticks.
     pub fn timeline_status(&self) -> Status {
-        timeline(&self.shared,self.rate)
+        timeline(&self.shared, self.rate)
     }
 
     pub fn clock(&self) -> PlaybackClock {
-        PlaybackClock { shared:self.shared.clone(), rate:self.rate, analyser:self.analyser.clone() }
+        PlaybackClock { shared: self.shared.clone(), rate: self.rate, analyser: self.analyser.clone() }
     }
 
     fn send(&self, command: Command) {
@@ -263,12 +287,12 @@ impl Player {
     }
 }
 
-fn timeline(shared:&Shared, rate:u32) -> Status {
-        let state = shared.state();
-        let duration = shared.duration.load();
-        let position = match state {
-            PlayerState::Idle => 0.0,
-            _ => shared.position(rate).min(if duration > 0.0 { duration } else { f64::MAX }),
-        };
-        Status { state, position, duration }
+fn timeline(shared: &Shared, rate: u32) -> Status {
+    let state = shared.state();
+    let duration = shared.duration.load();
+    let position = match state {
+        PlayerState::Idle => 0.0,
+        _ => shared.position(rate).min(if duration > 0.0 { duration } else { f64::MAX }),
+    };
+    Status { state, position, duration }
 }

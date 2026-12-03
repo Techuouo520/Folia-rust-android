@@ -2,8 +2,8 @@
 
 mod anim;
 pub mod mobile_layout;
-mod theme_icons;
 mod monet_appearance;
+mod theme_icons;
 pub use monet_appearance::{MonetAppearance, Typography};
 mod background;
 mod preview;
@@ -186,7 +186,14 @@ impl Scene<'_> {
         if self.style == Style::Monet {
             if self.stage.is_none() && self.monet.lyrics_icons.is_empty() && state.monet.borrow().gpu_enabled() {
                 let (_, place) = self.placement(target);
-                return styles::monet::player_geometry(self, &mut state.monet.borrow_mut(), renderer, target, place, &state.monet_ink.borrow());
+                return styles::monet::player_geometry(
+                    self,
+                    &mut state.monet.borrow_mut(),
+                    renderer,
+                    target,
+                    place,
+                    &state.monet_ink.borrow(),
+                );
             }
             return vec![self.monet_geometry(state, renderer, target)];
         }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-pub type Stream=cpal::Stream;
+pub type Stream = cpal::Stream;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::PlayerError;
@@ -21,10 +21,7 @@ pub struct Output {
 const BUFFER_SECONDS: f64 = 2.0;
 
 /// Opens the default output device and returns the stream with the producer end of its ring buffer.
-pub fn open(
-    shared: Arc<Shared>,
-    tap: Producer<f32>,
-) -> Result<(Output, Producer<f32>), PlayerError> {
+pub fn open(shared: Arc<Shared>, tap: Producer<f32>) -> Result<(Output, Producer<f32>), PlayerError> {
     let device = cpal::default_host().default_output_device().ok_or(PlayerError::NoDevice)?;
     let supported = device.default_output_config().map_err(PlayerError::Device)?;
     let config = supported.config();

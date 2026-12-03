@@ -117,7 +117,8 @@ fn smooth(v: f32) -> f32 {
 }
 
 fn hash(ix: i32, iy: i32, seed: u32) -> f32 {
-    let mut h = (ix as u32).wrapping_mul(0x8DA6_B343) ^ (iy as u32).wrapping_mul(0xD816_3841) ^ seed.wrapping_mul(0xCB1A_B31F);
+    let mut h =
+        (ix as u32).wrapping_mul(0x8DA6_B343) ^ (iy as u32).wrapping_mul(0xD816_3841) ^ seed.wrapping_mul(0xCB1A_B31F);
     h ^= h >> 13;
     h = h.wrapping_mul(0x5BD1_E995);
     h ^= h >> 15;
@@ -143,8 +144,18 @@ fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
 impl Dust {
     /// `pixels`: the cover drawn small (`sw` × `sh`, ARGB, transparent outside its outline),
     /// stretched over `width` × `height` units. `wind_x`, `wind_y`: where the wind blows (any length).
-    pub fn new(pixels: &[u32], sw: usize, sh: usize, width: f32, height: f32, unit: f32,
-               wind_x: f32, wind_y: f32, seed: u64) -> Dust {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        pixels: &[u32],
+        sw: usize,
+        sh: usize,
+        width: f32,
+        height: f32,
+        unit: f32,
+        wind_x: f32,
+        wind_y: f32,
+        seed: u64,
+    ) -> Dust {
         let mut rng = Rng::new(seed);
         let unit = unit.max(0.01);
         let norm = (wind_x * wind_x + wind_y * wind_y).sqrt().max(1e-4);
@@ -319,8 +330,13 @@ impl Dust {
     /// far), to cut out of the picture. `dust`: the grains. Each quad is 4 vertices (x, y), clockwise
     /// from top-left, with one ARGB colour per vertex. Returns (mask quads, dust quads, whether
     /// the whole picture has given way).
-    pub fn fill(&self, mask_xy: &mut [f32], mask_argb: &mut [i32], dust_xy: &mut [f32],
-                dust_argb: &mut [i32]) -> (usize, usize, bool) {
+    pub fn fill(
+        &self,
+        mask_xy: &mut [f32],
+        mask_argb: &mut [i32],
+        dust_xy: &mut [f32],
+        dust_argb: &mut [i32],
+    ) -> (usize, usize, bool) {
         let t = self.time;
         let seam = 0.6;
         let mut whole = true;
@@ -437,8 +453,14 @@ mod tests {
                 assert!(frames < 600, "never ends");
             }
             let per_frame = start.elapsed().as_secs_f64() * 1e6 / frames as f64;
-            println!("round {} grains {} frames {} picture gone at {:?} {:.0} µs/frame",
-                     round, dust.grain_count(), frames, whole_at, per_frame);
+            println!(
+                "round {} grains {} frames {} picture gone at {:?} {:.0} µs/frame",
+                round,
+                dust.grain_count(),
+                frames,
+                whole_at,
+                per_frame
+            );
             assert!(whole_at.is_some());
             assert!(frames > 60 && frames < 150);
         }

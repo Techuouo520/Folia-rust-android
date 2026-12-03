@@ -107,9 +107,10 @@ pub(super) struct Rows {
     density: f32,
     filters: Option<Filters>,
     invalid: VecDeque<BlurKey>,
-    blurred: VecDeque<((u64, u32, u32, u32), Arc<Mask>, i32, i32)>,
+    blurred: VecDeque<BlurredEntry>,
     blur_bytes: usize,
 }
+type BlurredEntry = ((u64, u32, u32, u32), Arc<Mask>, i32, i32);
 type Shared = RefCell<Rows>;
 
 pub(super) type CachedMask = (String, Font, f32, f32, Arc<Mask>);
@@ -440,6 +441,7 @@ impl<'a> Row<'a> {
         self.rows.borrow().density
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn held(
         &mut self,
         left: f32,
@@ -511,6 +513,7 @@ impl<'a> Row<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &self,
         halo: bool,

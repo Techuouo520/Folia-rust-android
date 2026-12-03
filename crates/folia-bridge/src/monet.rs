@@ -127,7 +127,9 @@ fn ticker_line(line: &folia_core::Line) -> MonetTickerLine {
     let mut times = Vec::with_capacity(line.words.len());
     let mut ends = Vec::with_capacity(line.words.len());
     for word in &line.words {
-        if word.text.is_empty() { continue; }
+        if word.text.is_empty() {
+            continue;
+        }
         let remaining = &line.text[bytes..];
         let Some(at) = remaining.find(&word.text) else { continue };
         let end = at + word.text.len();
@@ -141,8 +143,12 @@ fn ticker_line(line: &folia_core::Line) -> MonetTickerLine {
         ends.push(line.text.chars().count() as i32);
     }
     MonetTickerLine {
-        text: line.text.clone(), translation: line.translation.clone(), start_ms: ms(line.start),
-        end_ms: ms(line.words.last().map_or(line.end, |word| word.end)), word_times: times, word_ends: ends,
+        text: line.text.clone(),
+        translation: line.translation.clone(),
+        start_ms: ms(line.start),
+        end_ms: ms(line.words.last().map_or(line.end, |word| word.end)),
+        word_times: times,
+        word_ends: ends,
     }
 }
 
@@ -251,7 +257,12 @@ impl Poster {
             }
         }
         let theme = if dark { Theme::MIDNIGHT } else { Theme { background: Rgb::hex(0xf9f7f3), ..Theme::DAYLIGHT } };
-        let appearance = folia_visualizer::MonetAppearance { shell_capsule: true, native_ticker: true, mobile_insets: self.mobile_insets, ..Default::default() };
+        let appearance = folia_visualizer::MonetAppearance {
+            shell_capsule: true,
+            native_ticker: true,
+            mobile_insets: self.mobile_insets,
+            ..Default::default()
+        };
         let spectrum = self.tuning.flag(monet::manifest(), "showAudioVisualization");
         let playing = input.clock.as_ref().is_some_and(folia_player::PlaybackClock::is_playing);
         let active_spectrum = spectrum && playing;
@@ -377,12 +388,23 @@ impl Poster {
 
 #[uniffi::export]
 impl FoliaBridge {
-    pub fn monet_landscape_layout(&self, width: f32, height: f32, left: f32, top: f32, right: f32, bottom: f32) -> Vec<f32> {
-        folia_visualizer::mobile_layout::landscape(width, height, [left,top,right,bottom], 1.).packed()
+    pub fn monet_landscape_layout(
+        &self,
+        width: f32,
+        height: f32,
+        left: f32,
+        top: f32,
+        right: f32,
+        bottom: f32,
+    ) -> Vec<f32> {
+        folia_visualizer::mobile_layout::landscape(width, height, [left, top, right, bottom], 1.).packed()
     }
     pub fn monet_ticker_lines(&self) -> Vec<MonetTickerLine> {
-        POSTER.with_borrow(|p| p.as_ref().and_then(|p| p.ticker_lyrics.as_ref())
-            .map_or_else(Vec::new, |song| song.lines.iter().map(ticker_line).collect()))
+        POSTER.with_borrow(|p| {
+            p.as_ref()
+                .and_then(|p| p.ticker_lyrics.as_ref())
+                .map_or_else(Vec::new, |song| song.lines.iter().map(ticker_line).collect())
+        })
     }
 
     pub fn monet_ticker_bounds(&self) -> Vec<f32> {
@@ -477,12 +499,18 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MonetView_drawFrame(
     height: i32,
     density: f32,
     dark: u8,
-    left: f32, top: f32, right: f32, bottom: f32,
+    left: f32,
+    top: f32,
+    right: f32,
+    bottom: f32,
 ) -> i32 {
     POSTER.with_borrow_mut(|p| {
         p.as_mut().map_or(3, |p| {
             let insets = [left, top, right, bottom];
-            if p.mobile_insets != insets { p.mobile_insets = insets; p.presented = None; }
+            if p.mobile_insets != insets {
+                p.mobile_insets = insets;
+                p.presented = None;
+            }
             p.tick(width, height, density, dark != 0).unwrap_or_else(|error| {
                 tracing::error!(%error, "Monet frame");
                 3

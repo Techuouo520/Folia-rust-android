@@ -109,7 +109,11 @@ impl CoverHost {
             if ask.key.is_empty() || !needs_load || !pending.insert(ask.key.clone()) {
                 continue;
             }
-            if playback { queue.items.push_front(ask); } else { queue.items.push_back(ask); }
+            if playback {
+                queue.items.push_front(ask);
+            } else {
+                queue.items.push_back(ask);
+            }
             added = true;
         }
         drop(cache);
@@ -141,7 +145,9 @@ impl CoverHost {
     }
 
     pub(crate) fn playback(&self, path: String, url: String) -> CoverLookup {
-        if path.is_empty() && url.is_empty() { return CoverLookup::Missing; }
+        if path.is_empty() && url.is_empty() {
+            return CoverLookup::Missing;
+        }
         let key = format!("playback:1024:{}:{path}{url}", path.len());
         self.enqueue(vec![CoverAsk { key: key.clone(), path, url, width: 1024, height: 1024 }], true);
         self.result(&key, true)
@@ -196,8 +202,13 @@ mod tests {
 
     #[test]
     fn cached_audio_without_embedded_art_uses_url_and_network_failure_is_retryable() {
-        let ask = CoverAsk { key: "track".into(), path: "/missing/audio.flac".into(),
-            url: "cover".into(), width: 1024, height: 1024 };
+        let ask = CoverAsk {
+            key: "track".into(),
+            path: "/missing/audio.flac".into(),
+            url: "cover".into(),
+            width: 1024,
+            height: 1024,
+        };
         assert!(matches!(load_bytes(&ask, &|_, _| Err("offline".into())), Cached::RetryAfter(_)));
         assert!(matches!(load_bytes(&ask, &|url, edge| {
             assert_eq!((url, edge), ("cover", 1024));

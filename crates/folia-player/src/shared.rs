@@ -95,7 +95,9 @@ impl Shared {
     }
 
     pub fn position(&self, rate: u32) -> f64 {
-        if self.flush_requested.load(Ordering::Acquire)!=self.flush_done.load(Ordering::Acquire) {return self.pending_base.load()}
+        if self.flush_requested.load(Ordering::Acquire) != self.flush_done.load(Ordering::Acquire) {
+            return self.pending_base.load();
+        }
         self.base.load() + self.played_frames.load(Ordering::Acquire) as f64 / f64::from(rate)
     }
 
@@ -144,18 +146,23 @@ impl Shared {
 #[cfg(test)]
 mod control_tests {
     use super::*;
-    #[test] fn load_invalidates_older_stop_without_discarding_current_pause() {
-        let s=Shared::new();
-        let stop=s.command_epoch.fetch_add(1,Ordering::AcqRel)+1;
-        let load=s.command_epoch.fetch_add(1,Ordering::AcqRel)+1;
-        s.set_state(PlayerState::Playing);s.set_state(PlayerState::Paused);
-        assert_ne!(stop,s.command_epoch.load(Ordering::Acquire));
-        assert_eq!(load,s.command_epoch.load(Ordering::Acquire));
-        assert_eq!(s.state(),PlayerState::Paused);
+    #[test]
+    fn load_invalidates_older_stop_without_discarding_current_pause() {
+        let s = Shared::new();
+        let stop = s.command_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let load = s.command_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        s.set_state(PlayerState::Playing);
+        s.set_state(PlayerState::Paused);
+        assert_ne!(stop, s.command_epoch.load(Ordering::Acquire));
+        assert_eq!(load, s.command_epoch.load(Ordering::Acquire));
+        assert_eq!(s.state(), PlayerState::Paused);
     }
-    #[test] fn pending_seek_reports_new_position_before_callback_acknowledges() {
-        let s=Shared::new();s.request_flush(37.5);
-        assert_eq!(s.position(48000),37.5);
-        assert!(s.take_flush());assert_eq!(s.position(48000),37.5);
+    #[test]
+    fn pending_seek_reports_new_position_before_callback_acknowledges() {
+        let s = Shared::new();
+        s.request_flush(37.5);
+        assert_eq!(s.position(48000), 37.5);
+        assert!(s.take_flush());
+        assert_eq!(s.position(48000), 37.5);
     }
 }

@@ -82,7 +82,12 @@ impl Source {
         };
         let (track_id, time_base) = (track.id, track.time_base);
         Ok(Self {
-            format, decoder, track_id, time_base, duration, samples: Vec::new(),
+            format,
+            decoder,
+            track_id,
+            time_base,
+            duration,
+            samples: Vec::new(),
             streaming: input.download.as_ref().is_some_and(|download| !download.progress().1),
             linear_seek,
         })
