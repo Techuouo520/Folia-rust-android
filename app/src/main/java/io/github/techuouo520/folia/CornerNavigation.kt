@@ -47,8 +47,8 @@ internal class CornerNavigation {
     // the outgoing pixel/camera transition so its content is never torn down early.
     val lyricsRequested get() = bubbleLyrics?.openRequested ?: (album?.entering == true)
     val insideAlbum get() = bubbleLyrics != null || album?.entering == true
-    val expanded get() = (insideAlbum || entry?.openRequested == true) && !playerVisible
-    val playAllExpanded get() = collectionPlayAll != null && entry?.openRequested == true && !insideAlbum && !playerVisible
+    val expanded get() = (lyricsRequested || entry?.openRequested == true) && !playerVisible
+    val playAllExpanded get() = collectionPlayAll != null && entry?.openRequested == true && !lyricsRequested && !playerVisible
     fun attach(owner: CollectionEntry) { entry=owner }
     fun detach(owner: CollectionEntry) { if(entry===owner) entry=null }
     fun attach(owner: AlbumCamera) { album=owner }

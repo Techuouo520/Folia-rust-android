@@ -218,6 +218,7 @@ impl Poster {
         let limits = wgpu::Limits::downlevel_defaults()
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
+        tracing::info!(adapter = %adapter.get_info().name, width, height, "wgpu adapter selected");
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
             .await?;
@@ -232,6 +233,7 @@ impl Poster {
             config.format = format;
         }
         config.view_formats.clear();
+        tracing::info!(format = ?config.format, width = init_w, height = init_h, "wgpu surface configuring");
         surface.configure(&device, &config);
         static FONTS: Once = Once::new();
         FONTS.call_once(|| {
@@ -242,7 +244,9 @@ impl Poster {
                 db.set_sans_serif_family("Roboto");
             }
         });
+        tracing::info!("wgpu engine initializing");
         let engine = iced_wgpu::Engine::new(&adapter, device.clone(), queue, config.format, None, Shell::headless());
+        tracing::info!("wgpu engine ready");
         Ok(Self {
             surface,
             config,

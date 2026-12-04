@@ -79,7 +79,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
     val accountMotion=remember {CornerMotion()}
     val settingsMotion=remember {CornerMotion()}
     LaunchedEffect(Unit) {
-        snapshotFlow {listOf(requested,accountPressed,settingsPressed,backPressed,playAllPressed,navigation.expanded,navigation.playAllExpanded,navigation.insideAlbum,layoutSignal)}.collectLatest {
+        snapshotFlow {listOf(requested,accountPressed,settingsPressed,backPressed,playAllPressed,navigation.expanded,navigation.playAllExpanded,navigation.lyricsRequested,layoutSignal)}.collectLatest {
             if(owner==null && requested!=null) owner=requested
             var last=withFrameNanos{it}
             do {
@@ -88,7 +88,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                     val dt=(now-last)/1e9f;last=now
                     val dockMoving=dockMotion.step(navigation.expanded,dt)
                     val rightDockMoving=rightDockMotion.step(navigation.playAllExpanded,dt)
-                    val turning = MotionKernel.backDock(turn,navigation.insideAlbum,dt)
+                    val turning = MotionKernel.backDock(turn,navigation.lyricsRequested,dt)
                     val dock = dockMotion.rect()
                     val reach = (dock.height-CORNER_BUTTON_DIAMETER).coerceAtLeast(0f)
                     accountMotion.dockBounds(dock.copy(right=dock.right+reach*turn[2],
@@ -200,7 +200,7 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
         // One unified search bubble: rests as the top-center home pill at zIndex 0,
         // and elevates above all corner capsules while morphing open or closed.
         val searchSession = if (navigation.searchOpen) navigation.searchSession else (navigation.searchSession ?: navigation.homeSearchSession)
-        val showHomePill = navigation.homeSearchSession != null && !navigation.expanded && !navigation.insideAlbum
+        val showHomePill = navigation.homeSearchSession != null && !navigation.expanded && !navigation.lyricsRequested
         if (searchSession != null && (showHomePill || navigation.searchOpen || navigation.searchProgress > 0.001f)) {
             val activeSearch = if (navigation.searchOpen) (navigation.searchSession ?: searchSession) else searchSession
             val searchElevated = navigation.searchOpen || navigation.searchProgress > 0.001f
