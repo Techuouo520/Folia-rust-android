@@ -352,6 +352,15 @@ pub async fn user_collections(client: &Client, kind: CollectionKind) -> Result<V
     let mut all = Vec::new();
     for row in rows.iter().filter(|row| is_album_row(row) == (kind == CollectionKind::Album)) {
         let Some(mut found) = collection(row, kind) else { continue };
+        if kind == CollectionKind::Playlist
+            && number_of(row, &["listid", "list_id"]) == Some(1.0)
+            && match found.track_count {
+                Some(count) => count == 0,
+                None => empty_default_collection(client).await,
+            }
+        {
+            continue;
+        }
         found.owned = !is_album_row(row) && is_owned(row);
         if kind == CollectionKind::Playlist && found.cover_url.is_none() && is_owned(row) {
             found.cover_url = playlist_page(client, &found.id, 1, 1)
@@ -439,28 +448,46 @@ async fn playlist_detail(client: &Client, id: &str) -> Result<CollectionDetail, 
     })
 }
 
+async fn cloud_list_page(client: &Client, listid: &str, page: u32, size: u32) -> Result<Value, OmniError> {
+    client
+        .call(|| {
+            let session = client.session();
+            let body = json!({
+                "listid": listid,
+                "userid": session.userid.clone().unwrap_or_else(|| "0".to_owned()),
+                "area_code": 1,
+                "show_relate_goods": 0,
+                "pagesize": size,
+                "allplatform": 1,
+                "show_cover": 1,
+                "type": 0,
+                "token": session.token.clone().unwrap_or_else(|| "0".to_owned()),
+                "page": page,
+            });
+            Request::post("/v4/get_list_all_file", body).router("cloudlist.service.kugou.com")
+        })
+        .await
+}
+
+async fn empty_default_collection(client: &Client) -> bool {
+    match cloud_list_page(client, "1", 1, 1).await {
+        Ok(answer) => {
+            let data = data_of(&answer);
+            number_of(data, &["count"]) == Some(0.0)
+                && data.get("info").and_then(Value::as_array).is_some_and(Vec::is_empty)
+        }
+        Err(err) => {
+            tracing::warn!(error = &err as &dyn std::error::Error, "could not read Kugou default collection size");
+            false
+        }
+    }
+}
+
 /// `playlist_track_all_new`: every page of one of the account's lists by its list id.
 async fn cloud_list_songs(client: &Client, listid: &str) -> Result<Vec<Track>, OmniError> {
     let mut songs = Vec::new();
     for page in 1..=MAX_PAGES {
-        let answer = client
-            .call(|| {
-                let session = client.session();
-                let body = json!({
-                    "listid": listid,
-                    "userid": session.userid.clone().unwrap_or_else(|| "0".to_owned()),
-                    "area_code": 1,
-                    "show_relate_goods": 0,
-                    "pagesize": MAX_PAGE,
-                    "allplatform": 1,
-                    "show_cover": 1,
-                    "type": 0,
-                    "token": session.token.clone().unwrap_or_else(|| "0".to_owned()),
-                    "page": page,
-                });
-                Request::post("/v4/get_list_all_file", body).router("cloudlist.service.kugou.com")
-            })
-            .await?;
+        let answer = cloud_list_page(client, listid, page, MAX_PAGE).await?;
         let rows = list_of(&answer);
         let before = songs.len();
         songs.extend(rows.iter().filter_map(track));

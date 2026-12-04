@@ -259,15 +259,21 @@ pub(super) async fn track_entity(client: &Client, id: &str) -> Result<Value, Omn
                 .as_deref()
                 == Some(id)
         })
-        .and_then(|item| item.get("track_entity").cloned())
-        .ok_or(OmniError::Unavailable)
+        .and_then(|item| item.get("track_entity").filter(|entity| entity.is_object()).cloned())
+        .ok_or_else(|| {
+            tracing::warn!(song = id, returned = list.len(), "qishui media lookup did not return the requested track");
+            OmniError::Unavailable
+        })
 }
 
 /// `resolveAudio`: only plaintext resources, the full song first, then the preview clip, at the best quality no
 /// higher than the requested one.
 pub async fn audio_source(client: &Client, id: &str, quality: AudioQuality) -> Result<AudioSource, OmniError> {
     let entity = track_entity(client, id).await?;
-    let player = entity.get("player_info").ok_or(OmniError::Unavailable)?;
+    let player = entity.get("player_info").filter(|player| player.is_object()).ok_or_else(|| {
+        tracing::warn!(song = id, "qishui returned the track without player information");
+        OmniError::Unavailable
+    })?;
     let wanted = wanted_rank(quality);
     for variant in ["full", "preview"] {
         let Some(info) = player.pointer(&format!("/{variant}/video_model_info")) else { continue };

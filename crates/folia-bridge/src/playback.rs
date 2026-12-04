@@ -14,6 +14,8 @@ use parking_lot::Mutex;
 use crate::online::{AudioFailure, AudioFn, PrefetchFn};
 use crate::{BridgeError, LibraryTrack, PlaybackIssue, PlaybackSnapshot, RepeatMode, TransportState};
 
+const MAX_UNAVAILABLE_AUTO_SKIPS: usize = 2;
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Queued {
     id: i64,
@@ -632,7 +634,7 @@ impl Playback {
     fn fail(&mut self) -> Result<(), BridgeError> {
         self.failures += 1;
         let len = self.queue.items().len();
-        if !self.want_play || len == 0 || self.failures >= len {
+        if !self.want_play || self.failures >= len || self.failures > MAX_UNAVAILABLE_AUTO_SKIPS {
             self.stop_failed_track();
             return Ok(());
         }
