@@ -1,6 +1,6 @@
 //! SalamPlayer's native virtual bass plus its mandatory floating PCM headroom contract.
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 pub const HEADROOM: f32 = 0.0017782794; // 10^(-55/20), never quantized before DP +55 dB.
 static PARAMETERS: AtomicU64 = AtomicU64::new(20f32.to_bits() as u64);
 static CUTOFFS: AtomicU64 = AtomicU64::new((110f32.to_bits() as u64) | ((150f32.to_bits() as u64) << 32));
@@ -9,7 +9,11 @@ pub static DEVICE: AtomicI32 = AtomicI32::new(0);
 pub static TOKEN: AtomicU64 = AtomicU64::new(0);
 pub static READY: AtomicU64 = AtomicU64::new(0);
 pub static ERROR: AtomicI32 = AtomicI32::new(0);
+pub static SYSTEM_MUTED: AtomicBool = AtomicBool::new(false);
 static NEXT: AtomicU64 = AtomicU64::new(1);
+pub fn set_system_muted(muted: bool) {
+    SYSTEM_MUTED.store(muted, Ordering::Release);
+}
 pub fn next_token() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }

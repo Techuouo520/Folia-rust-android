@@ -1,6 +1,9 @@
 package io.github.techuouo520.folia.audio
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
@@ -19,11 +22,34 @@ internal class AudioEffects(context: Context,private val bridge: FoliaBridge,val
     private val manager=context.getSystemService(AudioManager::class.java)
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.IO)
     @Volatile private var effect: HeadroomEffect?=null
-    init {scope.launch {
+    @Volatile private var lastMuted: Boolean?=null
+    private fun syncSystemMute() {
+        val streamVol=manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val muted=streamVol<=0 || manager.isStreamMute(AudioManager.STREAM_MUSIC)
+        if(lastMuted!=muted) {
+            lastMuted=muted
+            bridge.setSystemMuted(muted)
+        }
+    }
+    init {
+        syncSystemMute()
+        // React immediately to hardware volume keys so muting to 0 never leaks through vendor +55 dB DP.
+        runCatching {
+            val receiver=object: BroadcastReceiver() {
+                override fun onReceive(ctx: Context?,intent: Intent?) { syncSystemMute() }
+            }
+            val filter=IntentFilter("android.media.VOLUME_CHANGED_ACTION").apply {
+                addAction("android.media.STREAM_MUTE_CHANGED_ACTION")
+            }
+            if(Build.VERSION.SDK_INT>=33) context.registerReceiver(receiver,filter,Context.RECEIVER_EXPORTED)
+            else context.registerReceiver(receiver,filter)
+        }
+        scope.launch {
         var token=0L;var device=0;var nextAttempt=0L;var attempts=0;var lastVerify=0L
         var previous: Triple<Boolean,Float,Pair<Float,Float>>?=null
         while(isActive) {
             try {
+                syncSystemMute()
                 val output=bridge.audioOutput()
                 if(output.token!=token) {
                     bridge.setAudioHeadroomReady(token,false)

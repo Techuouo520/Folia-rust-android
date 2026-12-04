@@ -139,10 +139,12 @@ unsafe extern "C" fn render(owner: *mut c_void, data: *mut f32, frames: i32, dev
         c.bass.process(&mut out[..available], 2, true);
     }
     let volume = c.shared.volume();
+    let muted = bass::SYSTEM_MUTED.load(Ordering::Acquire);
     let mut mono = [0.; 256];
     let mut len = 0;
     for frame in out[..available].as_chunks_mut::<2>().0 {
-        c.ramp = (c.ramp + 1. / 480.).min(1.);
+        // Ramp strictly to 0.0 when system STREAM_MUSIC is muted so vendor +55 dB DP cannot leak audio.
+        c.ramp = if muted { (c.ramp - 1. / 480.).max(0.) } else { (c.ramp + 1. / 480.).min(1.) };
         let v = volume * c.ramp;
         frame[0] *= v;
         frame[1] *= v;
