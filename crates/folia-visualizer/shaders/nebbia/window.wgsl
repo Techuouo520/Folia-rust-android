@@ -34,6 +34,8 @@ struct Uniforms {
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var drop_tex: texture_2d<f32>;
 @group(0) @binding(4) var field_tex: texture_2d<f32>;
+@group(0) @binding(5) var fog_near_tex: texture_2d<f32>;
+@group(0) @binding(6) var fog_far_tex: texture_2d<f32>;
 
 const HZ: f32 = 0.6;
 const ROAD: f32 = 0.7;
@@ -302,6 +304,22 @@ fn to_linear(c: vec3<f32>) -> vec3<f32> {
 }
 
 @fragment
+fn fs_fog_near(in: VsOut) -> @location(0) vec4<f32> {
+    let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let sway = sin(u.time * 1.7) * 0.008 * u.sky0.w;
+    let q = vec2<f32>(in.uv.x * aspect, in.uv.y + sway);
+    return vec4<f32>(scene(q, 0.03), 1.0);
+}
+
+@fragment
+fn fs_fog_far(in: VsOut) -> @location(0) vec4<f32> {
+    let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let sway = sin(u.time * 1.7) * 0.008 * u.sky0.w;
+    let q = vec2<f32>(in.uv.x * aspect, in.uv.y + sway);
+    return vec4<f32>(scene(q, 0.09), 1.0);
+}
+
+@fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let aspect = u.resolution.x / max(u.resolution.y, 1.0);
     // `sky0.w` is the bump slider. Without drum analysis the bus uses this idle sway, scaled by it.
@@ -337,8 +355,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     let dens = u.mist * (0.82 + 0.3 * vnoise(px / 380.0 + vec2<f32>(u.time * 0.015, u.time * 0.015))) * (0.9 + 0.2 * in.uv.y) + breath * 0.9;
     let haze = vec3<f32>(0.70, 0.74, 0.78);
-    let blur = scene(q, 0.03);
-    let glow = scene(q, 0.09);
+    let blur = textureSample(fog_near_tex, samp, uv).rgb;
+    let glow = textureSample(fog_far_tex, samp, uv).rgb;
     var fog = blur * max(0.08, 1.0 - 0.45 * dens - 0.25 * breath) + glow * 0.9 * dens + haze * (0.2 * dens + 0.25 * breath);
     fog = fog + vec3<f32>(hash(px) - 0.5) * 0.025;
     let sd = q - u.spot_tgt;

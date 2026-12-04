@@ -756,6 +756,10 @@ impl FoliaBridge {
         diagnostics::clear();
     }
 
+    pub fn record_crash(&self, report: String) {
+        diagnostics::record_crash(&report);
+    }
+
     pub fn export_diagnostic_log(&self, device_header: String) -> Result<String, BridgeError> {
         diagnostics::export(&device_header)
     }

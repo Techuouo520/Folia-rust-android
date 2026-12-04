@@ -156,16 +156,16 @@ struct Candidate {
     rect: Box,
 }
 
-/// Places every line. The same lyrics, size and tuning always return the same picture.
-pub fn song(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values) -> Arc<Song> {
-    let key = key_of(lyrics, width, height, font_scale, tuning);
+/// Places every line. The same lyrics, size, insets and tuning always return the same picture.
+pub fn song(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values, insets: [f32; 4]) -> Arc<Song> {
+    let key = key_of(lyrics, width, height, font_scale, tuning, insets);
     let mut slot = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((held, song)) = slot.as_ref()
         && *held == key
     {
         return Arc::clone(song);
     }
-    let built = Arc::new(build(lyrics, width, height, font_scale, tuning));
+    let built = Arc::new(build(lyrics, width, height, font_scale, tuning, insets));
     *slot = Some((key, Arc::clone(&built)));
     built
 }
@@ -175,7 +175,7 @@ fn cache() -> &'static Mutex<Option<(u64, Arc<Song>)>> {
     &CACHE
 }
 
-fn key_of(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values) -> u64 {
+fn key_of(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values, insets: [f32; 4]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325_u64;
     let mix = |hash: &mut u64, value: u64| {
         *hash = hash.wrapping_mul(0x0000_0100_0000_01b3).wrapping_add(value);
@@ -183,6 +183,9 @@ fn key_of(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Va
     mix(&mut hash, width.to_bits().into());
     mix(&mut hash, height.to_bits().into());
     mix(&mut hash, font_scale.to_bits().into());
+    for inset in insets {
+        mix(&mut hash, inset.round().to_bits().into());
+    }
     mix(&mut hash, tuning.fingerprint());
     mix(&mut hash, super::ink::strokes_epoch());
     for line in &lyrics.lines {
@@ -200,7 +203,7 @@ fn key_of(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Va
     hash
 }
 
-fn build(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values) -> Song {
+fn build(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values, insets: [f32; 4]) -> Song {
     let list = manifest();
     let sources = sources(lyrics, tuning, list);
     let layouts = members(tuning, list, "layouts");
@@ -234,6 +237,7 @@ fn build(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Val
             index,
             width,
             height,
+            insets,
             font_scale,
             jitter,
             layouts: &layouts,
@@ -286,6 +290,7 @@ struct Choose<'a> {
     index: usize,
     width: f32,
     height: f32,
+    insets: [f32; 4],
     font_scale: f32,
     jitter: f32,
     layouts: &'a [String],
@@ -302,20 +307,26 @@ fn choose(job: Choose<'_>) -> Option<Candidate> {
     if source.words.is_empty() {
         return None;
     }
-    let margin_x = w * 0.05;
-    let margin_y = h * 0.07;
-    let s_min = (h * 0.065).max(26.0) * job.font_scale;
-    let s_max = h * 0.14 * job.font_scale;
+    let safe_l = (w * 0.05).max(job.insets[0] + 10.0);
+    let safe_r = (w * 0.05).max(job.insets[2] + 10.0);
+    let safe_t = (h * 0.07).max(job.insets[1] + 12.0);
+    let safe_b = (h * 0.07).max(job.insets[3] + 12.0);
+    let usable_w = (w - safe_l - safe_r).max(w * 0.4);
+    let usable_h = (h - safe_t - safe_b).max(h * 0.35);
+    let ref_dim = usable_h.min(usable_w * 1.45);
+    let s_min = (ref_dim * 0.065).max(24.0) * job.font_scale;
+    let s_max = (ref_dim * 0.145).max(s_min * 1.4) * job.font_scale;
     let mut rng = Rng(hash_text(&source.chars).wrapping_add((job.index as u32).wrapping_mul(7919)));
     let visible = source.chars.iter().filter(|ch| !ch.is_whitespace()).count();
     let fast = visible > 0 && (source.end - source.start) / (visible as f64) < 0.22;
     let roles = roles_of(source);
+    let screen = Screen { w, h, safe_l, safe_r, safe_t, safe_b, usable_w, usable_h, s_min, s_max };
     if source.credits {
-        let screen = Screen { w, h, s_min, s_max, margin_x, margin_y };
         return credits_candidate(source, &roles, screen, job.title_box);
     }
     let scales = if fast { [HERO_FAST, SEMI_FAST, SUPPORT, PARTICLE_FAST] } else { [HERO, SEMI, SUPPORT, PARTICLE] };
     let mut best: Option<Candidate> = None;
+    let portrait = w < h;
     for max_blocks in [5, 7] {
         let blocks = make_blocks(source, &roles, scales, max_blocks);
         let hero = blocks.iter().position(|block| block.role == 0).unwrap_or(0);
@@ -326,8 +337,8 @@ fn choose(job: Choose<'_>) -> Option<Candidate> {
             }
             let (bb, bb_w, bb_h) = bounds(&composed.items);
             let simple = matches!(name.as_str(), "ribbon" | "lines2" | "lines3");
-            let max_h = h * if name == "ribbon" { 0.28 } else { 0.5 };
-            let max_w = (w - margin_x * 2.0) * if simple { 0.94 } else { 0.68 };
+            let max_h = usable_h * if name == "ribbon" { 0.28 } else { 0.52 };
+            let max_w = usable_w * if simple { 0.94 } else if portrait { 0.86 } else { 0.68 };
             let fit = (max_w / bb_w).min(max_h / bb_h).min(s_max);
             if fit < s_min * 0.75 {
                 continue;
@@ -349,8 +360,12 @@ fn choose(job: Choose<'_>) -> Option<Candidate> {
                         s_min,
                         w,
                         h,
-                        margin_x,
-                        margin_y,
+                        safe_l,
+                        safe_r,
+                        safe_t,
+                        safe_b,
+                        usable_w,
+                        usable_h,
                         job: &job,
                         fast,
                         max_blocks,
@@ -361,7 +376,6 @@ fn choose(job: Choose<'_>) -> Option<Candidate> {
             }
         }
     }
-    let screen = Screen { w, h, s_min, s_max, margin_x, margin_y };
     best.or_else(|| fallback(source, &roles, screen))
 }
 
@@ -375,8 +389,12 @@ struct Place<'a> {
     s_min: f32,
     w: f32,
     h: f32,
-    margin_x: f32,
-    margin_y: f32,
+    safe_l: f32,
+    safe_r: f32,
+    safe_t: f32,
+    safe_b: f32,
+    usable_w: f32,
+    usable_h: f32,
     job: &'a Choose<'a>,
     fast: bool,
     max_blocks: usize,
@@ -388,15 +406,21 @@ fn consider_places(best: &mut Option<Candidate>, place: Place<'_>) {
     let bw = place.bb_w * place.s;
     let bh = place.bb_h * place.s;
     let source = place.job.source;
-    for fx in [0.5_f32, 0.3, 0.7] {
-        for fy in [0.25_f32, 0.42, 0.58, 0.75] {
-            let cx = (fx * place.w).clamp(place.margin_x + bw / 2.0, place.w - place.margin_x - bw / 2.0);
-            let cy = (fy * place.h).clamp(place.margin_y + bh / 2.0, place.h - place.margin_y - bh / 2.0);
+    let mid_x = place.safe_l + place.usable_w * 0.5;
+    let mid_y = place.safe_t + place.usable_h * 0.5;
+    let min_cx = (place.safe_l + bw / 2.0).min(mid_x);
+    let max_cx = (place.w - place.safe_r - bw / 2.0).max(mid_x);
+    let min_cy = (place.safe_t + bh / 2.0).min(mid_y);
+    let max_cy = (place.h - place.safe_b - bh / 2.0).max(mid_y);
+    for fx in [0.5_f32, 0.28, 0.72] {
+        for fy in [0.24_f32, 0.42, 0.58, 0.76] {
+            let cx = (place.safe_l + fx * place.usable_w).clamp(min_cx, max_cx);
+            let cy = (place.safe_t + fy * place.usable_h).clamp(min_cy, max_cy);
             let rect = Box { x0: cx - bw / 2.0, x1: cx + bw / 2.0, y0: cy - bh / 2.0, y1: cy + bh / 2.0 };
             let pad = place.s * 0.3;
             let padded = Box { x0: rect.x0 - pad, x1: rect.x1 + pad, y0: rect.y0 - pad, y1: rect.y1 + pad };
             let mut score = overlap_score(place.job, padded, bw * bh, source.start);
-            score -= place.s / place.h * 100.0;
+            score -= place.s / place.usable_h * 100.0;
             if place.s < place.s_min {
                 score += 40.0 + (place.s_min - place.s) / place.s_min * 200.0;
             }
@@ -413,12 +437,12 @@ fn consider_places(best: &mut Option<Candidate>, place: Place<'_>) {
                 score += [18.0, 9.0, 4.0][age.min(2)];
             }
             if let Some((px, py)) = place.job.prev
-                && (px - cx).abs() < place.w * 0.08
-                && (py - cy).abs() < place.h * 0.08
+                && (px - cx).abs() < place.usable_w * 0.08
+                && (py - cy).abs() < place.usable_h * 0.08
             {
                 score += 8.0;
             }
-            score += (cy - place.h * 0.5).abs() / place.h * 8.0;
+            score += (cy - mid_y).abs() / place.usable_h * 8.0;
             score += place.rng.next() as f32 * 8.0;
             if best.as_ref().is_none_or(|held| score < held.score) {
                 *best = Some(Candidate {
@@ -474,65 +498,73 @@ fn screen_items(items: &[Placed], bb: Box, s: f32, cx: f32, cy: f32, jitter: f32
         .collect()
 }
 
+#[allow(dead_code)]
 struct Screen {
     w: f32,
     h: f32,
+    safe_l: f32,
+    safe_r: f32,
+    safe_t: f32,
+    safe_b: f32,
+    usable_w: f32,
+    usable_h: f32,
     s_min: f32,
     s_max: f32,
-    margin_x: f32,
-    margin_y: f32,
 }
 
 fn fallback(source: &Source, roles: &[u8], screen: Screen) -> Option<Candidate> {
-    let Screen { w, h, s_min: _, s_max, margin_x, margin_y } = screen;
+    let Screen { safe_l, safe_t, usable_w, usable_h, s_max, .. } = screen;
     let scales = [HERO_FAST, SEMI_FAST, SUPPORT, PARTICLE_FAST];
     let blocks = make_blocks(source, roles, scales, 9);
     let composed = compose("lines3", &blocks, source, 0)
         .or_else(|| compose("lines2", &blocks, source, 0))
         .or_else(|| compose("ribbon", &blocks, source, 0))?;
     let (bb, bb_w, bb_h) = bounds(&composed.items);
-    let s = s_max.min((w - margin_x * 2.0) / bb_w).min((h - margin_y * 2.0) / bb_h);
+    let s = s_max.min(usable_w / bb_w).min(usable_h / bb_h);
+    let cx = safe_l + usable_w / 2.0;
+    let cy = safe_t + usable_h / 2.0;
     let mut rng = Rng(hash_text(&source.chars));
     Some(Candidate {
         score: 0.0,
         name: "lines3",
-        items: screen_items(&composed.items, bb, s, w / 2.0, h / 2.0, 0.0, &mut rng),
-        cx: w / 2.0,
-        cy: h / 2.0,
+        items: screen_items(&composed.items, bb, s, cx, cy, 0.0, &mut rng),
+        cx,
+        cy,
         rect: Box {
-            x0: w / 2.0 - bb_w * s / 2.0,
-            x1: w / 2.0 + bb_w * s / 2.0,
-            y0: h / 2.0 - bb_h * s / 2.0,
-            y1: h / 2.0 + bb_h * s / 2.0,
+            x0: cx - bb_w * s / 2.0,
+            x1: cx + bb_w * s / 2.0,
+            y0: cy - bb_h * s / 2.0,
+            y1: cy + bb_h * s / 2.0,
         },
     })
 }
 
 fn credits_candidate(source: &Source, roles: &[u8], screen: Screen, title_box: Option<Box>) -> Option<Candidate> {
-    let Screen { w, h, s_min, s_max, margin_x, margin_y: _ } = screen;
+    let Screen { safe_l, safe_t, usable_w, usable_h, s_min, s_max, .. } = screen;
     let scales = [SUPPORT, SUPPORT, SUPPORT, SUPPORT];
     let blocks = make_blocks(source, roles, scales, 9);
     let wide = compose("ribbon", &blocks, source, 0)?;
     let (_one_bb, one_w, _) = bounds(&wide.items);
-    let fits = (s_max * 1.15).min((w - margin_x * 2.0) * 0.8 / one_w) >= s_min;
+    let fits = (s_max * 1.15).min(usable_w * 0.85 / one_w) >= s_min;
     let composed = if fits { wide } else { compose("lines2", &blocks, source, 0).unwrap_or(wide) };
     let (bb, bb_w, bb_h) = bounds(&composed.items);
     let cap = if title_box.is_none() { s_max * 1.15 } else { s_max * 0.55 };
-    let s = cap.min((w - margin_x * 2.0) * 0.8 / bb_w).min(h * 0.32 / bb_h);
+    let s = cap.min(usable_w * 0.85 / bb_w).min(usable_h * 0.32 / bb_h);
     let bw = bb_w * s;
     let bh = bb_h * s;
+    let cx = safe_l + usable_w / 2.0;
     let cy = match title_box {
         Some(title) => title.y1 + bh / 2.0 + s * 0.6,
-        None => h * 0.42,
+        None => safe_t + usable_h * 0.42,
     };
     let mut rng = Rng(hash_text(&source.chars));
     Some(Candidate {
         score: 0.0,
         name: "ribbon",
-        items: screen_items(&composed.items, bb, s, w / 2.0, cy, 0.2, &mut rng),
-        cx: w / 2.0,
+        items: screen_items(&composed.items, bb, s, cx, cy, 0.2, &mut rng),
+        cx,
         cy,
-        rect: Box { x0: w / 2.0 - bw / 2.0, x1: w / 2.0 + bw / 2.0, y0: cy - bh / 2.0, y1: cy + bh / 2.0 },
+        rect: Box { x0: cx - bw / 2.0, x1: cx + bw / 2.0, y0: cy - bh / 2.0, y1: cy + bh / 2.0 },
     })
 }
 

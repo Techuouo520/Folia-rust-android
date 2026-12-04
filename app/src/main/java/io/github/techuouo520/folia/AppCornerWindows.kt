@@ -1,6 +1,9 @@
 package io.github.techuouo520.folia
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -136,7 +139,14 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 val end=rightAnchor.floatValue*(1f-f)+(card.right-LandscapeCardButtonInset.value)*f
                 val y=topAnchor.floatValue*(1f-f)+(card.top+LandscapeCardButtonInset.value)*f
                 val hiddenAccount=!right && owner!="account"
-                val inputHidden=hiddenAccount && f>.01f
+                val nebbiaHidden = navigation.nebbiaChromeHidden && navigation.lyricsRequested &&
+                    f <= 0.01f && owner == null && requested == null && !navigation.searchOpen
+                val nebbiaAlpha by animateFloatAsState(
+                    targetValue = if (nebbiaHidden) 0f else 1f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                    label = "cornerNebbiaAlpha",
+                )
+                val inputHidden=(hiddenAccount && f>.01f) || nebbiaHidden
                 Box(Modifier.fillMaxSize()
                     .then(if(playerInFront || inputHidden) Modifier.clearAndSetSemantics {} else Modifier)
                     .zIndex(if(owner==name) 2f else if(right && f>0f) .5f else 0f)) {
@@ -147,7 +157,9 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                         }.wrapContentSize(Alignment.TopStart,unbounded=true).requiredWidth(panelWidth.dp)
                             .heightIn(max=(viewport.height-viewport.bottom-(if(right) y else topAnchor.floatValue)-10f).coerceAtLeast(50f).dp)
                             .graphicsLayer {
-                                if(hiddenAccount) { alpha=1f-f; scaleX=1f-.12f*f; scaleY=scaleX }
+                                val baseAlpha = if(hiddenAccount) 1f-f else 1f
+                                alpha = baseAlpha * nebbiaAlpha
+                                if(hiddenAccount) { scaleX=1f-.12f*f; scaleY=scaleX }
                             },
                         motion=if(right) settingsMotion else accountMotion,frame=frame,
                         active=owner==name,right=right,frost=frost,dark=dark, dockEnabled=!inputHidden,

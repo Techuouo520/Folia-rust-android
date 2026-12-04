@@ -2,7 +2,10 @@
 //! owns the surface, renderer, glyph caches and input queue for its entire lifetime.
 use crate::{BridgeError, FoliaBridge, LibraryTrack, covers::CoverLookup};
 use folia_core::{AudioFrame, Lyrics, Rgb, Theme};
-use folia_visualizer::{Scene, SceneState, Stage, Style, Values, styles::monet};
+use folia_visualizer::{
+    Scene, SceneState, Stage, Style, Values,
+    styles::{monet, nebbia},
+};
 use iced_core::{Font, Pixels, Point, Rectangle, Renderer as _, Size, mouse};
 use iced_wgpu::graphics::{Shell, Viewport, geometry::Renderer as _};
 use iced_widget::{
@@ -109,6 +112,19 @@ pub struct MonetOptions {
     pub portrait_offset: f32,
 }
 
+#[derive(uniffi::Record)]
+pub struct NebbiaOptions {
+    pub font_scale: f32,
+    pub stroke_width: f32,
+    pub write_speed: f32,
+    pub mist: f32,
+    pub refog: f32,
+    pub bus_speed: f32,
+    pub neon: f32,
+    pub rain_hit: f32,
+    pub finger_wipe: bool,
+}
+
 /// Immutable input for SalamPlayer's row builder. Offsets count Unicode code points.
 #[derive(uniffi::Record)]
 pub struct MonetTickerLine {
@@ -161,16 +177,20 @@ struct Poster {
     device: wgpu::Device,
     renderer: iced_wgpu::Renderer,
     state: SceneState,
+    style: Style,
     token: Option<u64>,
     ticker_lyrics: Option<Arc<Lyrics>>,
     ticker_bounds: Option<[f32; 6]>,
     tuning: Values,
+    nebbia_tuning: Values,
+    nebbia_font_scale: f32,
+    nebbia_energy: nebbia::RainEnergy,
     portrait: Option<Handle>,
     custom: Option<(String, Handle)>,
     pending_offset: Option<f32>,
     mobile_insets: [f32; 4],
     retry_cover: Option<Instant>,
-    presented: Option<(u64, usize, u64, u32, u32, u32, bool)>,
+    presented: Option<(u64, usize, u64, u32, u32, u32, bool, bool)>,
     events: Vec<(Event, Point)>,
 }
 thread_local! {
@@ -179,22 +199,39 @@ thread_local! {
 }
 
 impl Poster {
-    async fn new(window: Window) -> Result<Self, Box<dyn std::error::Error>> {
-        let instance = wgpu::Instance::new(&Default::default());
-        let surface = instance.create_surface(window)?;
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions { compatible_surface: Some(&surface), ..Default::default() })
-            .await?;
+    async fn new(window: Window, width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
+        let backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+        let (surface, adapter) = match instance.create_surface(window) {
+            Ok(surface) => match instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    compatible_surface: Some(&surface),
+                    ..Default::default()
+                })
+                .await
+            {
+                Ok(adapter) => (surface, adapter),
+                Err(err) => return Err(Box::new(err)),
+            },
+            Err(err) => return Err(Box::new(err)),
+        };
+        let limits = wgpu::Limits::downlevel_defaults()
+            .using_resolution(adapter.limits())
+            .using_alignment(adapter.limits());
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
-                ..Default::default()
-            })
+            .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
             .await?;
-        let mut config = surface.get_default_config(&adapter, 1, 1).ok_or("missing surface format")?;
+        device.on_uncaptured_error(Arc::new(|error| {
+            tracing::error!(%error, "wgpu uncaptured error");
+        }));
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let init_w = width.clamp(1, max_dim);
+        let init_h = height.clamp(1, max_dim);
+        let mut config = surface.get_default_config(&adapter, init_w, init_h).ok_or("missing surface format")?;
         if let Some(format) = surface.get_capabilities(&adapter).formats.into_iter().find(|f| !f.is_srgb()) {
             config.format = format;
         }
+        config.view_formats.clear();
         surface.configure(&device, &config);
         static FONTS: Once = Once::new();
         FONTS.call_once(|| {
@@ -215,10 +252,14 @@ impl Poster {
             device,
             renderer: iced_wgpu::Renderer::new(engine, Font::DEFAULT, Pixels(16.)),
             state: SceneState::default(),
+            style: Style::Monet,
             token: None,
             ticker_lyrics: None,
             ticker_bounds: None,
             tuning: Values::default(),
+            nebbia_tuning: Values::default(),
+            nebbia_font_scale: 1.,
+            nebbia_energy: nebbia::RainEnergy::default(),
             portrait: None,
             custom: None,
             pending_offset: None,
@@ -244,6 +285,65 @@ impl Poster {
         let size = viewport.logical_size();
         let track = &input.track;
         let time = input.clock.as_ref().map_or(input.position, |clock| clock.position());
+        let playing = input.clock.as_ref().is_some_and(folia_player::PlaybackClock::is_playing);
+        let physical = viewport.physical_size();
+        let is_nebbia = self.style == Style::Nebbia;
+        let key = (
+            input.token,
+            Arc::as_ptr(lyrics) as usize,
+            time.to_bits(),
+            physical.width,
+            physical.height,
+            viewport.scale_factor().to_bits(),
+            dark,
+            is_nebbia,
+        );
+        let status = if lyrics.lines.is_empty() { 2 } else { 1 };
+        if is_nebbia {
+            self.events.clear();
+            if !playing && self.presented == Some(key) && nebbia::glyphs_settled(lyrics) {
+                return Ok(status | 64);
+            }
+            let audio = if playing { self.spectrum.sample(input) } else { AudioFrame::SILENT };
+            let energy = self.nebbia_energy.step(audio.vocal);
+            let theme = Theme::MIDNIGHT;
+            let pass = nebbia::frame_with_insets(
+                lyrics,
+                time,
+                size,
+                &theme,
+                self.nebbia_font_scale,
+                &self.nebbia_tuning,
+                energy,
+                self.mobile_insets,
+            );
+            if (physical.width, physical.height) != (self.config.width, self.config.height) {
+                self.config.width = physical.width;
+                self.config.height = physical.height;
+                self.surface.configure(&self.device, &self.config);
+            }
+            let output = match self.surface.get_current_texture() {
+                Ok(frame) => frame,
+                Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                    self.surface.configure(&self.device, &self.config);
+                    return Ok(4);
+                }
+                Err(wgpu::SurfaceError::Timeout) => return Ok(4),
+                Err(error) => return Err(BridgeError::Playback { reason: error.to_string() }),
+            };
+            let bounds = Rectangle::with_size(size);
+            self.renderer.reset(bounds);
+            iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+            self.renderer.present(
+                None,
+                self.config.format,
+                &output.texture.create_view(&Default::default()),
+                &viewport,
+            );
+            output.present();
+            self.presented = Some(key);
+            return Ok(status);
+        }
         if self.custom.is_none() && size.width >= 768. && self.retry_cover.is_some_and(|retry| retry <= Instant::now())
         {
             match app.covers.playback(track.path.clone(), track.cover_url.clone()) {
@@ -264,19 +364,7 @@ impl Poster {
             ..Default::default()
         };
         let spectrum = self.tuning.flag(monet::manifest(), "showAudioVisualization");
-        let playing = input.clock.as_ref().is_some_and(folia_player::PlaybackClock::is_playing);
         let active_spectrum = spectrum && playing;
-        let physical = viewport.physical_size();
-        let key = (
-            input.token,
-            Arc::as_ptr(lyrics) as usize,
-            time.to_bits(),
-            physical.width,
-            physical.height,
-            viewport.scale_factor().to_bits(),
-            dark,
-        );
-        let status = if lyrics.lines.is_empty() { 2 } else { 1 };
         if !active_spectrum
             && self.presented == Some(key)
             && self.events.is_empty()
@@ -459,6 +547,51 @@ impl FoliaBridge {
         });
     }
 
+    pub fn set_lyrics_style(&self, style: String) {
+        let next = if style.eq_ignore_ascii_case("nebbia") { Style::Nebbia } else { Style::Monet };
+        POSTER.with_borrow_mut(|p| {
+            let Some(p) = p else { return };
+            if p.style != next {
+                p.style = next;
+                p.presented = None;
+                if next == Style::Monet {
+                    p.ticker_lyrics = None;
+                    p.ticker_bounds = None;
+                }
+            }
+        });
+    }
+
+    pub fn configure_nebbia(&self, options: NebbiaOptions) {
+        POSTER.with_borrow_mut(|p| {
+            let Some(p) = p else { return };
+            p.presented = None;
+            p.nebbia_font_scale = options.font_scale.clamp(0.6, 1.6);
+            let m = nebbia::manifest();
+            p.nebbia_tuning.set_number(m, "strokeWidth", options.stroke_width);
+            p.nebbia_tuning.set_number(m, "writeSpeed", options.write_speed);
+            p.nebbia_tuning.set_number(m, "mist", options.mist);
+            p.nebbia_tuning.set_number(m, "refog", options.refog);
+            p.nebbia_tuning.set_number(m, "busSpeed", options.bus_speed);
+            p.nebbia_tuning.set_number(m, "neon", options.neon);
+            p.nebbia_tuning.set_number(m, "rainHit", options.rain_hit);
+            let _ = p.nebbia_tuning.toggle_member(m, "fade", "fog", true);
+            let _ = p.nebbia_tuning.toggle_member(m, "fade", "fingers", options.finger_wipe);
+        });
+    }
+
+    pub fn install_nebbia_strokes(&self, bytes: Vec<u8>) {
+        if let Err(error) = nebbia::install_strokes_bytes(&bytes) {
+            tracing::warn!(%error, "could not install nebbia strokes");
+            return;
+        }
+        POSTER.with_borrow_mut(|p| {
+            if let Some(p) = p {
+                p.presented = None;
+            }
+        });
+    }
+
     /// Bind string identities once on the owning render thread. Vsync uses a primitive JNI call.
     pub fn select_monet(self: Arc<Self>, track_id: i64, provider: String, online_id: String) {
         self.playback.request_lyrics(track_id, provider.clone(), online_id.clone(), false);
@@ -524,15 +657,21 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MonetView_attach(
     env: EnvUnowned,
     _: JObject,
     surface: JObject,
+    width: i32,
+    height: i32,
 ) -> u8 {
     // ANativeWindow_fromSurface takes its own reference, released by Window after the wgpu surface.
     let Some(window) = (unsafe { NativeWindow::from_surface(env.as_raw().cast(), surface.as_raw().cast()) }) else {
         return 0;
     };
+    let w = width.max(1) as u32;
+    let h = height.max(1) as u32;
     let poster = tokio::runtime::Builder::new_current_thread()
         .build()
         .ok()
-        .and_then(|rt| rt.block_on(Poster::new(Window(window))).map_err(|e| tracing::error!(%e, "Monet surface")).ok());
+        .and_then(|rt| {
+            rt.block_on(Poster::new(Window(window), w, h)).map_err(|e| tracing::error!(%e, "Monet surface")).ok()
+        });
     let ready = poster.is_some();
     POSTER.set(poster);
     ready.into()

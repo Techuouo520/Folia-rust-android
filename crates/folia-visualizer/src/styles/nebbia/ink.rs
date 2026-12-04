@@ -221,9 +221,24 @@ fn stroke_ink(ch: char) -> Option<std::sync::Arc<Ink>> {
     stroke_inks().lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()?.get(&ch).cloned()
 }
 
+/// Installs gzip-compressed AnimCJK stroke medians from memory once.
+pub fn install_strokes_bytes(bytes: &[u8]) -> Result<(), super::strokes::StrokesError> {
+    if stroke_inks().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
+        return Ok(());
+    }
+    let map = super::strokes::load_gzip_bytes(bytes)?;
+    adopt_strokes(map);
+    STROKES_TRIED.store(true, Ordering::Release);
+    Ok(())
+}
+
 fn start_stroke_load() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        if stroke_inks().lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() {
+            STROKES_TRIED.store(true, Ordering::Release);
+            return;
+        }
         let spawned = std::thread::Builder::new().name("folia-nebbia-strokes".to_owned()).spawn(|| {
             match super::strokes::load_default() {
                 Ok(map) => adopt_strokes(map),

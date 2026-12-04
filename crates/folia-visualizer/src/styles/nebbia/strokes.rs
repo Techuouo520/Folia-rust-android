@@ -58,6 +58,13 @@ pub fn load_file(path: &Path) -> Result<Medians, StrokesError> {
     decode(&decoded)
 }
 
+/// Decodes gzip-compressed NBST stroke medians from memory (used by Android assets).
+pub fn load_gzip_bytes(bytes: &[u8]) -> Result<Medians, StrokesError> {
+    let mut decoded = Vec::new();
+    flate2::read::GzDecoder::new(bytes).read_to_end(&mut decoded)?;
+    decode(&decoded)
+}
+
 fn locate() -> Option<PathBuf> {
     if let Ok(value) = std::env::var("FOLIA_NEBBIA_STROKES") {
         let lower = value.to_ascii_lowercase();

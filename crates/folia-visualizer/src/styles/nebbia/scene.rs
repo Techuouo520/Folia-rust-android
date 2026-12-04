@@ -130,9 +130,16 @@ impl Char {
     }
 }
 
-/// The scene for this song, size and tuning; rebuilt when a skeleton finishes in the background.
-pub fn scene(lyrics: &Lyrics, width: f32, height: f32, font_scale: f32, tuning: &Values) -> Arc<Scene> {
-    let song = layout::song(lyrics, width, height, font_scale, tuning);
+/// The scene for this song, size, insets and tuning; rebuilt when a skeleton finishes in the background.
+pub fn scene(
+    lyrics: &Lyrics,
+    width: f32,
+    height: f32,
+    font_scale: f32,
+    tuning: &Values,
+    insets: [f32; 4],
+) -> Arc<Scene> {
+    let song = layout::song(lyrics, width, height, font_scale, tuning, insets);
     let epoch = ink::epoch();
     let mut slot = cache().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some((held, at, scene)) = slot.as_ref()

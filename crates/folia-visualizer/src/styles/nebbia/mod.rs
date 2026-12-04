@@ -11,7 +11,7 @@ mod scene;
 mod strokes;
 mod tuning;
 
-pub use gpu::{Pass, Renderer, frame};
+pub use gpu::{Pass, Renderer, frame, frame_with_insets};
 
 /// One step of `VocalEnergy`: peak jumps to the raw byte, floor creeps, the span is at least 8.
 pub fn vocal_energy(floor: f32, peak: f32, raw: f32, dt: f32) -> (f32, f32, f32) {
@@ -38,7 +38,7 @@ impl Default for RainEnergy {
 }
 
 impl RainEnergy {
-    fn step(&self, raw: f32) -> f32 {
+    pub fn step(&self, raw: f32) -> f32 {
         let now = wall_ms();
         let previous = self.last_ms.get();
         let dt = if previous > 0.0 { ((now - previous) / 1000.0).clamp(0.0, 0.1) as f32 } else { 1.0 / 60.0 };
@@ -56,7 +56,7 @@ fn wall_ms() -> f64 {
         .map(|elapsed| elapsed.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
 }
-pub use ink::glyphs_settled;
+pub use ink::{glyphs_settled, install_strokes_bytes};
 pub use strokes::{StrokesError, load_file};
 pub use tuning::manifest;
 
@@ -103,7 +103,7 @@ pub fn draw(scene: &Scene<'_>, frame: &mut Frame, size: Size) {
     if !scene.backdrop {
         return;
     }
-    let laid = scene::scene(scene.lyrics, size.width, size.height, scene.font_scale, &scene.tuning);
+    let laid = scene::scene(scene.lyrics, size.width, size.height, scene.font_scale, &scene.tuning, [0.0; 4]);
     let refog = f64::from(scene.tuning.number(manifest(), "refog")).max(0.5);
     let glyphs = place::glyphs(&laid, scene.time, size.width, size.height, refog);
     let origin = Point::new(size.width / 2.0, size.height / 2.0);

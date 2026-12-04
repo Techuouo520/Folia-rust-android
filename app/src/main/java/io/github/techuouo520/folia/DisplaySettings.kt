@@ -27,4 +27,26 @@ internal class DisplaySettings(context: Context) {
         centerMusicBarEnabled=enabled
         store.edit().putBoolean("center-music-bar",enabled).apply()
     }
+    var lyricsTapToHideEnabled by mutableStateOf(store.getBoolean("lyrics-tap-to-hide",true))
+        private set
+    fun setLyricsTapToHide(enabled: Boolean) {
+        if(lyricsTapToHideEnabled==enabled) return
+        lyricsTapToHideEnabled=enabled
+        store.edit().putBoolean("lyrics-tap-to-hide",enabled).apply()
+    }
+    var lyricsAutoHideEnabled by mutableStateOf(store.getBoolean("lyrics-auto-hide",true))
+        private set
+    fun setLyricsAutoHide(enabled: Boolean) {
+        if(lyricsAutoHideEnabled==enabled) return
+        lyricsAutoHideEnabled=enabled
+        store.edit().putBoolean("lyrics-auto-hide",enabled).apply()
+    }
+    var lyricsAutoHideSeconds by mutableIntStateOf(store.getInt("lyrics-auto-hide-sec",4).coerceIn(2,15))
+        private set
+    fun setLyricsAutoHideDelay(seconds: Int) {
+        val clamped=seconds.coerceIn(2,15)
+        if(lyricsAutoHideSeconds==clamped) return
+        lyricsAutoHideSeconds=clamped
+        store.edit().putInt("lyrics-auto-hide-sec",clamped).apply()
+    }
 }

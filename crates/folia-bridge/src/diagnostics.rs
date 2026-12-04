@@ -61,6 +61,7 @@ pub(crate) fn install_subscriber() {
 /// Configures the diagnostic log directory and restores the persisted toggle before subsystems start.
 pub(crate) fn configure(config_dir: &Path, cache_dir: &Path) {
     install_subscriber();
+    install_panic_hook();
     let log_dir = cache_dir.join("logs");
     let flag_path = config_dir.join(FLAG_FILE_NAME);
     let enabled = flag_path.is_file();
@@ -71,6 +72,33 @@ pub(crate) fn configure(config_dir: &Path, cache_dir: &Path) {
         flag_path,
         lock: Mutex::new(LogState { line_count, size_bytes, recent }),
     });
+}
+
+fn install_panic_hook() {
+    static HOOK: std::sync::Once = std::sync::Once::new();
+    HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let location = info
+                .location()
+                .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+                .unwrap_or_else(|| "unknown".to_owned());
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("non-string panic payload");
+            tracing::error!(location = %location, panic = %payload, "fatal rust panic");
+            prev(info);
+        }));
+    });
+}
+
+pub(crate) fn record_crash(report: &str) {
+    for line in report.lines().take(24) {
+        tracing::error!(crash = %line, "uncaught exception");
+    }
 }
 
 pub(crate) fn set_enabled(enabled: bool) {

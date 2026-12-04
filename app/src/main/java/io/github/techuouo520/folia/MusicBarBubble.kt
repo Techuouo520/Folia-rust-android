@@ -1,6 +1,7 @@
 package io.github.techuouo520.folia
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
@@ -101,7 +102,8 @@ internal fun MusicBarBubble(
     val gate = LocalGripGate.current
     val viewport = LocalLyricsViewport.current
     val navigation = LocalCornerNavigation.current
-    val fused = viewport.landscape && navigation?.lyricsRequested == true
+    val lyricsStyle = LyricsStyleStore.ensureLoaded(LocalContext.current)
+    val fused = viewport.landscape && navigation?.lyricsRequested == true && lyricsStyle != "nebbia"
     val flight = remember { DockFlight(dockLeft) }
     val motion = remember { CornerMotion(bottomOrigin = true, initiallyOpen = expanded, flight = flight) }
     val frame = remember { mutableIntStateOf(0) }
@@ -212,10 +214,22 @@ internal fun MusicBarBubble(
     val f = fusion.value
     val artSize = 48f + (pose.width-48f)*f
     val bodyHeight = 120f + (artSize+96f-120f)*f
+    LaunchedEffect(interaction, seekHeld, pressed) {
+        if (interaction > 0 || seekHeld || pressed) navigation?.bumpNebbiaInteraction()
+    }
+    val hideForLyricsMenu = viewport.landscape && lyricsStyle == "nebbia" && navigation?.lyricsMenuOpen == true
+    val hideForImmersive = !fused && navigation?.nebbiaChromeHidden == true &&
+        navigation.lyricsRequested && !seekHeld && !queueOpen && !pressed
+    val hideBar = hideForLyricsMenu || hideForImmersive
+    val menuVisibility by animateFloatAsState(
+        targetValue = if (hideBar) 0f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "musicBarMenuVisibility",
+    )
     SideEffect {
         if (clearance != null) with(density) {
             clearance.gap=8.dp.toPx(); clearance.ceiling=viewport.top.dp.toPx()
-            clearance.panel=if (expanded && !reflowing) Rect(pose.left.dp.toPx(),
+            clearance.panel=if (expanded && !reflowing && !hideBar) Rect(pose.left.dp.toPx(),
                 (pose.bottom-bodyHeight-SeekHeight.value-SeekGap.value).dp.toPx(),
                 (pose.left+pose.width).dp.toPx(),pose.bottom.dp.toPx()) else Rect.Zero
         }
@@ -224,7 +238,11 @@ internal fun MusicBarBubble(
         clearance?.panel=Rect.Zero
     } }
     BackHandler(expanded && !queueOpen && !lyricsHeld && navigation?.modalOpen != true && navigation?.insideAlbum != true) { onExpanded(false) }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().graphicsLayer {
+        alpha = menuVisibility
+        translationY = (1f - menuVisibility) * 20.dp.toPx()
+    }) {
+        if (menuVisibility > 0.01f) {
         val queueAnchorBottom = pose.bottom - bodyHeight - SeekHeight.value - SeekGap.value - 8f
         val queueMaxHeight = (queueAnchorBottom - viewport.top - 12f).coerceAtLeast(180f)
         PlaybackQueueOverlay(
@@ -300,6 +318,7 @@ internal fun MusicBarBubble(
                     interaction++
                     action { bridge.seekQueueItem(seconds, playback.queueGeneration, playback.queueIndex) }
                 })
+        }
         }
     }
 }

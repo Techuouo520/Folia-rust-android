@@ -8,7 +8,11 @@ import android.view.MotionEvent
 import android.view.Surface
 import android.view.TextureView
 import android.view.ViewConfiguration
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -16,9 +20,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.delay
 import io.github.techuouo520.folia.bridge.MonetTickerLine
 import io.github.techuouo520.folia.bridge.MonetOptions
+import io.github.techuouo520.folia.bridge.NebbiaOptions
+import java.util.concurrent.atomic.AtomicBoolean
 import android.os.SystemClock
 import android.view.Choreographer
 import androidx.compose.ui.unit.sp
@@ -32,6 +41,8 @@ import io.github.techuouo520.folia.bridge.TransportState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+private val nebbiaStrokesInstalled = AtomicBoolean(false)
 
 @Composable
 internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: Boolean,
@@ -54,9 +65,25 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
     // A palette update is not a new lyric request. Keep the prepared page visible
     // while the existing renderer/ticker repaint their colors in place.
     var status by remember(source) { mutableIntStateOf(0) }
-    val ground = if (dark) Color(0xFF09090B) else Color(0xFFF9F7F3)
     val viewport = LocalLyricsViewport.current
     val context = LocalContext.current
+    val settings = remember(context) { MonetPreferences(context) }
+    val isNebbia = settings.style == "nebbia"
+    val effectiveDark = dark || isNebbia
+    val ground = if (isNebbia) Color(0xFF0A0D14) else if (dark) Color(0xFF09090B) else Color(0xFFF9F7F3)
+    LaunchedEffect(isNebbia) {
+        if (isNebbia && nebbiaStrokesInstalled.compareAndSet(false, true)) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    context.assets.open("nebbia/nebbia-strokes.bin.gz").use { it.readBytes() }
+                }.onSuccess { bytes ->
+                    bridge.installNebbiaStrokes(bytes)
+                }.onFailure {
+                    nebbiaStrokesInstalled.set(false)
+                }
+            }
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     var started by remember(lifecycle) { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
     DisposableEffect(lifecycle) {
@@ -68,7 +95,36 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
         onDispose { lifecycle.removeObserver(observer) }
     }
     val rendering = active && started && !LocalPlayerCoversPage.current
-    val settings = remember(context) { MonetPreferences(context) }
+    val navigation = LocalCornerNavigation.current
+    val displaySettings = remember(context) { FoliaApp.from(context).displaySettings }
+    val tapToHideEnabled = displaySettings.lyricsTapToHideEnabled
+    val autoHideEnabled = displaySettings.lyricsAutoHideEnabled
+    val autoHideSeconds = displaySettings.lyricsAutoHideSeconds
+    val playing = playback.state == TransportState.PLAYING && !playback.loading
+    val supportsImmersive = isNebbia || !viewport.landscape
+    // Auto-hide chrome in Nebbia (all orientations) and portrait Monet; landscape Monet keeps its cover card.
+    LaunchedEffect(
+        supportsImmersive, autoHideEnabled, autoHideSeconds, controlsVisible, rendering, playing,
+        navigation?.nebbiaChromeHidden, navigation?.nebbiaInteraction,
+        navigation?.modalOpen, navigation?.queueOpen, navigation?.lyricsMenuOpen,
+    ) {
+        val nav = navigation ?: return@LaunchedEffect
+        if (!supportsImmersive || !controlsVisible || !rendering) {
+            nav.nebbiaChromeHidden = false
+            return@LaunchedEffect
+        }
+        if (autoHideEnabled && playing && !nav.nebbiaChromeHidden && !nav.modalOpen && !nav.queueOpen && !nav.lyricsMenuOpen) {
+            delay(autoHideSeconds * 1000L)
+            nav.nebbiaChromeHidden = true
+        }
+    }
+    DisposableEffect(navigation) { onDispose { navigation?.nebbiaChromeHidden = false } }
+    val chromeHidden = supportsImmersive && navigation?.nebbiaChromeHidden == true && navigation.lyricsMenuOpen != true
+    val chromeAlpha by animateFloatAsState(
+        targetValue = if (chromeHidden) 0f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "nebbiaChromeAlpha",
+    )
     var posterView by remember { mutableStateOf<MonetPosterView?>(null) }
     val frost = rememberFrostBackdrop()
     Box(Modifier.fillMaxSize().background(ground)) {
@@ -78,9 +134,38 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                 onRelease = { if (posterView === it) posterView = null; it.release() }, update = {
                     it.poster.onFramePresented = frost::sourceFramePresented
                     it.poster.onPortraitOffset = { x -> settings.update(settings.value.copy(portraitOffset = x)) }
+                    it.poster.onBackgroundTap = {
+                        if (supportsImmersive && controlsVisible) {
+                            navigation?.let { nav ->
+                                if (nav.nebbiaChromeHidden) {
+                                    nav.nebbiaChromeHidden = false
+                                    nav.bumpNebbiaInteraction()
+                                } else if (tapToHideEnabled) {
+                                    nav.nebbiaChromeHidden = true
+                                    nav.bumpNebbiaInteraction()
+                                }
+                            }
+                        }
+                    }
                     it.report = { result -> status = result; onStatus(result) }
-                    it.update(source, playback, dark, settings.value, rendering, viewport)
+                    it.update(source, playback, dark, settings.style, settings.value, settings.nebbia, rendering, viewport)
                 })
+            // Nebbia handles taps across the whole glass; portrait Monet wakes on any tap while hidden and hides via blank-area taps.
+            if (controlsVisible && ((isNebbia && (tapToHideEnabled || chromeHidden)) || (supportsImmersive && chromeHidden))) {
+                Box(Modifier.fillMaxSize().pointerInput(navigation, isNebbia, tapToHideEnabled) {
+                    detectTapGestures {
+                        navigation?.let { nav ->
+                            if (nav.nebbiaChromeHidden) {
+                                nav.nebbiaChromeHidden = false
+                                nav.bumpNebbiaInteraction()
+                            } else if (isNebbia && tapToHideEnabled) {
+                                nav.nebbiaChromeHidden = true
+                                nav.bumpNebbiaInteraction()
+                            }
+                        }
+                    }
+                })
+            }
             if (source == null || status != 1) {
                 val background = if (source != null && status == 2) Color.Transparent else ground
                 Box(Modifier.fillMaxSize().background(background), contentAlignment = Alignment.Center) {
@@ -91,16 +176,24 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                             status == 3 -> bridge.t("playlist.loadFailed").replace("{{error}}", bridge.t("ui.visualizer"))
                             status == 5 -> bridge.t("playlist.loadFailed").replace("{{error}}", bridge.t("localMusic.lyrics"))
                             else -> bridge.t("home.loading")
-                        }, color = if (dark) Color(0xFFB8B8BD) else Color(0xFF625C56), fontSize = 15.sp)
+                        }, color = if (effectiveDark) Color(0xFFB8B8BD) else Color(0xFF625C56), fontSize = 15.sp)
                         if (source != null && (status == 3 || status == 5)) {
                             TextButton(onClick = { posterView?.retryLyrics() }) { Text(bridge.t("search.retry")) }
                         }
                     }
                 }
             }
-            if (controlsVisible && rendering && source != null && (status == 1 || status == 2)) SponsorFooter(bridge)
+            if (controlsVisible && rendering && source != null && (status == 1 || status == 2) && chromeAlpha > 0.01f) {
+                Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha }) {
+                    SponsorFooter(bridge)
+                }
+            }
         }
-        if (controlsVisible) MonetMenu(settings, dark, frost)
+        if (controlsVisible && chromeAlpha > 0.01f) {
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha }) {
+                MonetMenu(settings, effectiveDark, frost)
+            }
+        }
     }
 }
 
@@ -108,7 +201,7 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
  * camera at any time without waiting for GPU creation or a pending present. */
 internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     TextureView(context), TextureView.SurfaceTextureListener {
-    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val options: MonetOptions, val active: Boolean, val viewport: LyricsViewport)
+    private data class Scene(val song: ArtworkOwner?, val dark: Boolean, val playing: Boolean, val style: String, val options: MonetOptions, val nebbia: NebbiaOptions, val active: Boolean, val viewport: LyricsViewport)
     private var requested: Scene? = null
     private var songGeneration = 0L
     private var serial = 0
@@ -125,6 +218,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     var onRail: (List<Float>?, List<MonetTickerLine>?) -> Unit = { _, _ -> }
     var onPortraitOffset: (Float) -> Unit = {}
     var onFramePresented: () -> Unit = {}
+    var onBackgroundTap: () -> Unit = {}
     var report: (Int) -> Unit = {}
 
     // Everything below belongs to this surface's Looper, including its vsync registration.
@@ -135,7 +229,9 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private var scene: Scene? = null
     private var workerSongGeneration = 0L
     private var selected: ArtworkOwner? = null
+    private var appliedStyle: String? = null
     private var applied: MonetOptions? = null
+    private var appliedNebbia: NebbiaOptions? = null
     private var surfaceId = 0
     private var surfaceWidth = 0
     private var surfaceHeight = 0
@@ -151,7 +247,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private var scrolling = false
     private var dragging = false
 
-    private external fun attach(surface: Surface): Boolean
+    private external fun attach(surface: Surface, width: Int, height: Int): Boolean
     private external fun detach()
     private external fun pointer(kind: Int, x: Float, y: Float, delta: Float)
 
@@ -159,12 +255,12 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
 
     init { surfaceTextureListener = this }
 
-    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, options: MonetOptions, active: Boolean, viewport: LyricsViewport) {
-        val next = Scene(owner, dark, playing, options, active, viewport)
+    fun update(owner: ArtworkOwner?, dark: Boolean, playing: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, active: Boolean, viewport: LyricsViewport) {
+        val next = Scene(owner, dark, playing, style, options, nebbia, active, viewport)
         if (requested == next || disposed) return
         if (requested?.song != owner) songGeneration++
         val generation = songGeneration
-        val layoutChanged = requested?.viewport != viewport || requested?.options != options || requested?.song != owner
+        val layoutChanged = requested?.viewport != viewport || requested?.options != options || requested?.song != owner || requested?.style != style
         val revision = if (layoutChanged) ++layoutSerial else layoutSerial
         requested = next
         worker.post {
@@ -172,7 +268,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
             workerLayoutSerial = revision
             railDirty = railDirty || layoutChanged
             if (scene?.song != owner) selected = null
-            if (scene?.song != owner || scene?.dark != dark) lastStatus = -1
+            if (scene?.song != owner || scene?.dark != dark || scene?.style != style) lastStatus = -1
             scene = next
             wake()
         }
@@ -198,7 +294,9 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
             workerLayoutSerial = revision
             railDirty = true
             selected = null
+            appliedStyle = null
             applied = null
+            appliedNebbia = null
             lastStatus = -1
             surfaceWidth = width
             surfaceHeight = height
@@ -208,7 +306,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 if (retryLyrics) {
                     scene?.song?.let { bridge.retryMonetLyrics(it.id, it.provider, it.song) }
                 }
-                if (attach(surface)) {
+                if (attach(surface, width, height)) {
                     bridge.installMonetMaskFilter(MonetGlyphBlur())
                     true
                 } else false
@@ -285,9 +383,17 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 bridge.selectMonet(owner.id, owner.provider, owner.song)
                 selected = owner
             }
+            if (appliedStyle != current.style) {
+                bridge.setLyricsStyle(current.style)
+                appliedStyle = current.style
+            }
             if (applied != current.options) {
                 bridge.configureMonet(current.options)
                 applied = current.options
+            }
+            if (appliedNebbia != current.nebbia) {
+                bridge.configureNebbia(current.nebbia)
+                appliedNebbia = current.nebbia
             }
             drawFrame(surfaceWidth, surfaceHeight, density, current.dark, current.viewport.left,
                 current.viewport.top, current.viewport.right, current.viewport.bottom)
@@ -315,18 +421,20 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                         railDirty = true
                         wake()
                     }
-                    if (status != 4 && requested?.dark == current.dark) report(status)
+                    if (status != 4 && requested?.dark == current.dark && requested?.style == current.style) report(status)
                     if (offset != 0) onPortraitOffset((1 - offset).toFloat())
                 }
             }
         }
+        val nebbiaMode = current.style == "nebbia"
+        val effectiveTickerReady = nebbiaMode || tickerReady
         val settled = staticFrame && !current.playing && SystemClock.uptimeMillis() > interactiveUntil &&
-            status != 0 && status != 3 && status != 5 && tickerReady
+            status != 0 && status != 3 && status != 5 && effectiveTickerReady
         if (!settled) {
             schedule(when {
                 status == 3 || status == 5 -> 1000L
                 status == 0 -> 80L
-                status == 1 && !tickerReady -> 80L
+                status == 1 && !effectiveTickerReady -> 80L
                 !current.playing && SystemClock.uptimeMillis() > interactiveUntil -> 80L
                 else -> 0L
             })
@@ -348,6 +456,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         }
     }
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (requested?.style == "nebbia") return false
         val x = event.x
         val y = event.y
         when (event.actionMasked) {
@@ -361,7 +470,10 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
                 lastY=y
             }
             MotionEvent.ACTION_UP -> if (!scrolling) {
-                if (!dragging) send(0,x,y)
+                if (!dragging) {
+                    send(0,x,y)
+                    onBackgroundTap()
+                }
                 send(1,x,y)
                 performClick()
             }

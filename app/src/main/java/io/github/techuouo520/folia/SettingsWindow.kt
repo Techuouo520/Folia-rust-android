@@ -1,8 +1,22 @@
 package io.github.techuouo520.folia
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -17,7 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -28,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import io.github.techuouo520.folia.bridge.FoliaBridge
 import io.github.techuouo520.folia.spatial.sceneInk
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /** Settings typography and spacing are independent of the spatial scene's small atlas labels. */
 @Composable
@@ -94,6 +112,23 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                 "appearance" -> WindowGroup(null,dark) {
                     SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
                     SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
+                    SettingsToggle("点击空白处隐藏控制","歌词页轻点空白区域可手动隐藏或唤出控制栏",app.displaySettings.lyricsTapToHideEnabled,dark,app.displaySettings::setLyricsTapToHide)
+                    SettingsToggle("歌词页自动隐藏控制","播放时无操作自动隐藏浮层（横屏莫奈保留封面卡）",app.displaySettings.lyricsAutoHideEnabled,dark,app.displaySettings::setLyricsAutoHide)
+                    AnimatedVisibility(
+                        visible = app.displaySettings.lyricsAutoHideEnabled,
+                        enter = expandVertically(tween(130, easing = FastOutSlowInEasing)) + fadeIn(tween(110)),
+                        exit = shrinkVertically(tween(110, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+                    ) {
+                        SettingsDetentSlider(
+                            title = "自动隐藏延时",
+                            value = app.displaySettings.lyricsAutoHideSeconds.coerceIn(2, 10),
+                            min = 2,
+                            max = 10,
+                            unit = "秒",
+                            dark = dark,
+                            onValueChange = app.displaySettings::setLyricsAutoHideDelay,
+                        )
+                    }
                     AppearanceChoices(app.displaySettings)
                     SettingsDropdown("界面语言",language,languages,dark,menu=="language"&&interactive,
                         onOpen={menu="language"},onDismiss={menu=null}) {id->
@@ -159,6 +194,11 @@ private fun SettingsDropdown(title: String,value: String,options: List<Pair<Stri
     val accent=MaterialTheme.colorScheme.primary
     val selected=options.firstOrNull {it.first==value}?.second?:value
     val interaction=remember {MutableInteractionSource()}
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(150, easing = FastOutSlowInEasing),
+        label = "dropdownChevron",
+    )
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().heightIn(min=64.dp).semantics(mergeDescendants=true) {
             contentDescription="$title，当前$selected";stateDescription=if(expanded) "已展开" else "已收起"
@@ -169,14 +209,17 @@ private fun SettingsDropdown(title: String,value: String,options: List<Pair<Stri
                 WindowText(title,ink,15,FontWeight.Medium,lineHeight=22)
                 WindowText(selected,ink.copy(alpha=.58f),13,lineHeight=19)
             }
-            Canvas(Modifier.size(44.dp)) {
-                val cx=size.width/2;val cy=size.height/2;val dy=if(expanded) -1 else 1
-                drawLine(ink.copy(alpha=.6f),Offset(cx-4.dp.toPx(),cy-2.dp.toPx()*dy),Offset(cx,cy+2.dp.toPx()*dy),1.7.dp.toPx(),StrokeCap.Round)
-                drawLine(ink.copy(alpha=.6f),Offset(cx,cy+2.dp.toPx()*dy),Offset(cx+4.dp.toPx(),cy-2.dp.toPx()*dy),1.7.dp.toPx(),StrokeCap.Round)
+            Canvas(Modifier.size(44.dp).graphicsLayer { rotationZ = chevronRotation }) {
+                val cx=size.width/2;val cy=size.height/2
+                drawLine(ink.copy(alpha=.6f),Offset(cx-4.dp.toPx(),cy-2.dp.toPx()),Offset(cx,cy+2.dp.toPx()),1.7.dp.toPx(),StrokeCap.Round)
+                drawLine(ink.copy(alpha=.6f),Offset(cx,cy+2.dp.toPx()),Offset(cx+4.dp.toPx(),cy-2.dp.toPx()),1.7.dp.toPx(),StrokeCap.Round)
             }
         }
-        // In-flow dropdown: let CornerBubble's own resize spring animate the height change immediately.
-        if (expanded) {
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(120, easing = FastOutSlowInEasing)) + fadeIn(tween(100)),
+            exit = shrinkVertically(tween(100, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+        ) {
             Column(Modifier.fillMaxWidth().padding(bottom=8.dp)) {
                 options.forEach {(id,label)->
                     val source=remember(id){MutableInteractionSource()}
@@ -193,6 +236,143 @@ private fun SettingsDropdown(title: String,value: String,options: List<Pair<Stri
                     }
                 }
             }
+        }
+    }
+}
+
+/** Tactile segmented bar with per-step detent dots and haptic ticks on each crossed step. */
+@Composable
+private fun SettingsDetentSlider(
+    title: String,
+    value: Int,
+    min: Int,
+    max: Int,
+    unit: String,
+    dark: Boolean,
+    onValueChange: (Int) -> Unit,
+) {
+    val ink = sceneInk(dark)
+    val accent = MaterialTheme.colorScheme.primary
+    val view = LocalView.current
+    val span = (max - min).coerceAtLeast(1)
+    var dragging by remember { mutableStateOf(false) }
+    val currentValue by rememberUpdatedState(value.coerceIn(min, max))
+    val currentChange by rememberUpdatedState(onValueChange)
+    val fraction by animateFloatAsState(
+        targetValue = (currentValue - min).toFloat() / span.toFloat(),
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+        label = "detentSliderPos",
+    )
+    val thumbScale by animateFloatAsState(
+        targetValue = if (dragging) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "detentThumbScale",
+    )
+    fun tickHaptic() {
+        val code = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+            else HapticFeedbackConstants.CLOCK_TICK
+        view.performHapticFeedback(code)
+    }
+    fun updateFromX(x: Float, width: Float, pad: Float) {
+        val usable = (width - pad * 2f).coerceAtLeast(1f)
+        val raw = ((x - pad) / usable).coerceIn(0f, 1f)
+        val next = (min + (raw * span).roundToInt()).coerceIn(min, max)
+        if (next != currentValue) {
+            tickHaptic()
+            currentChange(next)
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            WindowText(title, ink, 14, FontWeight.Medium, lineHeight = 20)
+            WindowText("$currentValue $unit", accent, 14, FontWeight.SemiBold, lineHeight = 20)
+        }
+        Spacer(Modifier.height(6.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .semantics { contentDescription = "$title，当前 $currentValue $unit" }
+                .pointerInput(min, max) {
+                    detectTapGestures { offset ->
+                        updateFromX(offset.x, size.width.toFloat(), 12.dp.toPx())
+                    }
+                }
+                .pointerInput(min, max) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            updateFromX(offset.x, size.width.toFloat(), 12.dp.toPx())
+                        },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            updateFromX(change.position.x, size.width.toFloat(), 12.dp.toPx())
+                        },
+                    )
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val pad = 12.dp.toPx()
+                val cy = size.height / 2f
+                val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+                val thumbX = pad + trackW * fraction
+                val trackH = 6.dp.toPx()
+                // Base track
+                drawLine(
+                    color = ink.copy(alpha = 0.14f),
+                    start = Offset(pad, cy),
+                    end = Offset(pad + trackW, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round,
+                )
+                // Active filled track
+                drawLine(
+                    color = accent.copy(alpha = 0.85f),
+                    start = Offset(pad, cy),
+                    end = Offset(thumbX, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round,
+                )
+                // Discrete per-second detent dots
+                val dotRadius = 2.dp.toPx()
+                for (step in 0..span) {
+                    val f = step.toFloat() / span.toFloat()
+                    val x = pad + trackW * f
+                    val passed = x <= thumbX + 1f
+                    drawCircle(
+                        color = if (passed) Color.White.copy(alpha = 0.85f) else ink.copy(alpha = 0.36f),
+                        radius = dotRadius,
+                        center = Offset(x, cy),
+                    )
+                }
+                // Tactile thumb
+                val r = 9.5.dp.toPx() * thumbScale
+                drawCircle(
+                    color = Color.Black.copy(alpha = if (dark) 0.32f else 0.14f),
+                    radius = r + 1.5.dp.toPx(),
+                    center = Offset(thumbX, cy + 1.dp.toPx()),
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = r,
+                    center = Offset(thumbX, cy),
+                )
+                drawCircle(
+                    color = accent,
+                    radius = r * 0.45f,
+                    center = Offset(thumbX, cy),
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            WindowText("$min $unit", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
+            WindowText("$max $unit", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
         }
     }
 }

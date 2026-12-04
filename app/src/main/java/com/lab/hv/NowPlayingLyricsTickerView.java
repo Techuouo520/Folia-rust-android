@@ -242,6 +242,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    private Runnable lyricsErrorListener;
    @Nullable
    private OnLyricSeekListener lyricSeekListener;
+   private Runnable blankTapListener;
    private long reportedPlaybackPositionMs;
    private long reportedUptimeMs;
    private float reportedPlaybackSpeed;
@@ -2533,6 +2534,10 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       this.lyricSeekListener = listener;
    }
 
+   public void setOnBlankTapListener(@Nullable Runnable listener) {
+      this.blankTapListener = listener;
+   }
+
    public void setWideAnchorMode(boolean enabled) {
       if (this.wideAnchorMode != enabled) {
          this.wideAnchorMode = enabled;
@@ -3790,8 +3795,12 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
             long seekMs = this.resolveSeekTimeForSource(holder.sourceIndex);
             if (seekMs >= 0L) {
                this.lyricSeekListener.onLyricSeekRequested(Math.max(0L, seekMs + this.lyricsDelayMs));
+               return;
             }
          }
+      }
+      if (this.blankTapListener != null) {
+         this.blankTapListener.run();
       }
    }
 

@@ -8,6 +8,7 @@ import com.lab.hv.util.AppStrings
 import io.github.techuouo520.folia.bridge.FoliaBridge
 import io.github.techuouo520.folia.bridge.MonetOptions
 import io.github.techuouo520.folia.bridge.MonetTickerLine
+import io.github.techuouo520.folia.bridge.NebbiaOptions
 import io.github.techuouo520.folia.bridge.PlaybackSnapshot
 import io.github.techuouo520.folia.bridge.TransportState
 import kotlin.math.roundToInt
@@ -19,6 +20,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     private var ticker: NowPlayingLyricsTickerView? = null
     private var bounds: List<Float>? = null
     private var owner: ArtworkOwner? = null
+    private var style = "monet"
     private var dark = false
     private var active = false
     private var playing = false
@@ -107,6 +109,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             it.visibility = View.INVISIBLE
             it.applyDarkMode(dark)
             it.setOnLyricSeekListener { ms -> poster.seek(ms) }
+            it.setOnBlankTapListener { poster.onBackgroundTap() }
             addView(it, LayoutParams(0, 0))
         }
         placeTicker()
@@ -164,14 +167,21 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         view.setMonetTextSize(rect[4], rect[5], viewport.landscape)
     }
 
-    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, options: MonetOptions, visible: Boolean, viewport: LyricsViewport) {
+    fun update(song: ArtworkOwner?, snapshot: PlaybackSnapshot, night: Boolean, style: String, options: MonetOptions, nebbia: NebbiaOptions, visible: Boolean, viewport: LyricsViewport) {
         this.viewport = viewport
         val changed = owner != song
+        val styleChanged = this.style != style
         if (changed) {
             resetTicker()
             owner = song
             bounds = null
             posterStatus = 0
+        }
+        if (styleChanged) {
+            this.style = style
+            if (style == "monet" && !rowsReady) {
+                bounds = null
+            }
         }
         if (dark != night) {
             dark = night
@@ -184,12 +194,13 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         playing = nextPlaying
         position = nextPosition
         publish()
-        if (clockChanged && rowsReady && active) ticker?.setPlaybackState(position, playing)
-        poster.update(song, night, playing, options, visible, viewport)
+        if (style == "monet" && clockChanged && rowsReady && active) ticker?.setPlaybackState(position, playing)
+        poster.update(song, night, playing, style, options, nebbia, visible, viewport)
     }
 
     private fun publish() {
-        val shown = rowsReady && posterStatus == 1 && active
+        val monetMode = style == "monet"
+        val shown = monetMode && rowsReady && posterStatus == 1 && active
         ticker?.let { view ->
             val target = if (shown) View.VISIBLE else View.INVISIBLE
             if (view.visibility != target) {
@@ -199,6 +210,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             }
         }
         report(when {
+            !monetMode -> posterStatus
             posterStatus == 1 && rowsFailed -> 5
             posterStatus == 1 && !rowsReady -> 0
             else -> posterStatus

@@ -52,6 +52,14 @@ class FoliaApp : Application() {
         displaySettings=DisplaySettings(this)
         AndroidContext.nativeInit(this)
         bridge = FoliaBridge.initialize(filesDir.absolutePath, cacheDir.absolutePath)
+        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            runCatching {
+                val trace = Log.getStackTraceString(throwable)
+                bridge.recordCrash("thread=${thread.name}\n$trace")
+            }
+            defaultHandler?.uncaughtException(thread, throwable)
+        }
         homeTab = runCatching { bridge.homeTab() }.getOrDefault("playlists")
         bridge.setSystemLocale(Locale.getDefault().toLanguageTag())
         audioEffects=io.github.techuouo520.folia.audio.AudioEffects(this,bridge) {appearanceVersion++}
