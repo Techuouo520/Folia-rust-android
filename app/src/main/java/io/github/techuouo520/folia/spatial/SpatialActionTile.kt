@@ -47,10 +47,13 @@ internal fun SpatialActionTile(action: Int,label: String,collection: Boolean,fav
         val cx=size.width/2;val cy=size.height/2
         text.color=ink.toArgb()
         val edge=24.dp.toPx()
-        if(action==3 || action==4) {
+        if(action==3 || action==4 || action==5) {
             val textWidth=text.measureText(label)
             val left=cx-(34.dp.toPx()+textWidth)/2
             if (action==4) translate(left,cy-edge/2) { with(icon) { draw(Size(edge,edge),colorFilter=ColorFilter.tint(ink)) } }
+            else if (action==5) translate(left,cy-edge/2) {
+                scale(edge/24,edge/24,Offset.Zero) { drawSceneGlyph(SceneGlyph.Edit,ink) }
+            }
             else translate(left,cy-edge/2) {scale(edge/24,edge/24,Offset.Zero) {
                 glyphPaint.color=ink.toArgb();slashPaint.color=ink.toArgb()
                 drawContext.canvas.nativeCanvas.drawPath(dislike,glyphPaint)

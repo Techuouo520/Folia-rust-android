@@ -18,6 +18,24 @@ class FoliaApp : Application() {
 
     internal var appearanceVersion by mutableIntStateOf(0)
 
+    internal var homeTab by mutableStateOf("playlists")
+        private set
+
+    internal var localScanSheetOpen by mutableStateOf(false)
+
+    internal var libraryRevision by mutableIntStateOf(0)
+
+    internal var renamingTrack by mutableStateOf<io.github.techuouo520.folia.bridge.LibraryTrack?>(null)
+
+    internal fun selectHomeTab(tab: String) {
+        if (homeTab != tab) {
+            homeTab = tab
+        }
+        if (::bridge.isInitialized) {
+            runCatching { bridge.setHomeTab(tab) }
+        }
+    }
+
     internal lateinit var displaySettings: DisplaySettings
         private set
 
@@ -34,6 +52,7 @@ class FoliaApp : Application() {
         displaySettings=DisplaySettings(this)
         AndroidContext.nativeInit(this)
         bridge = FoliaBridge.initialize(filesDir.absolutePath, cacheDir.absolutePath)
+        homeTab = runCatching { bridge.homeTab() }.getOrDefault("playlists")
         bridge.setSystemLocale(Locale.getDefault().toLanguageTag())
         audioEffects=io.github.techuouo520.folia.audio.AudioEffects(this,bridge) {appearanceVersion++}
         updateManager = UpdateManager(this, bridge).apply {

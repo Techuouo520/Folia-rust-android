@@ -2,6 +2,7 @@
 
 mod cover;
 mod lyrics;
+mod magic;
 mod playlists;
 mod tags;
 
@@ -16,7 +17,7 @@ pub use tags::read as read_track;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::UNIX_EPOCH;
 
 use folia_core::Track;
@@ -81,24 +82,46 @@ pub struct ScanReport {
     pub updated: usize,
     pub removed: usize,
     pub total: usize,
+    pub dirs_scanned: usize,
+    pub filtered_short: usize,
+    pub cancelled: bool,
+}
+
+/// Options controlling directory roots, magic-header probing, and minimum duration filtering.
+#[derive(Debug, Clone)]
+pub struct ScanOptions {
+    pub roots: Vec<PathBuf>,
+    pub min_duration_secs: f64,
+    pub magic_scan: bool,
+}
+
+impl Default for ScanOptions {
+    fn default() -> Self {
+        Self { roots: Vec::new(), min_duration_secs: 0.0, magic_scan: true }
+    }
 }
 
 /// Which pass a progress report belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScanStep {
+    /// A directory was entered during traversal.
+    Dir,
     /// An audio file was found. `total` is still unknown.
     Found,
     /// Tags are being read because the file is new or changed. `total` is how many files are read.
     Reading,
 }
 
-/// One audio file during a scan. `index` is 1-based within the step.
+/// Progress snapshot during a library scan. `index` is 1-based within the step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScanProgress {
     pub path: PathBuf,
     pub index: usize,
     pub total: Option<usize>,
     pub step: ScanStep,
+    pub dirs_scanned: usize,
+    pub matched_files: usize,
+    pub filtered_short: usize,
 }
 
 pub struct Library {
@@ -187,31 +210,97 @@ impl Library {
     where
         F: Fn(ScanProgress) + Sync,
     {
-        let found = self.find_files(&on_progress)?;
-        let known: HashMap<String, (i64, i64)> = {
-            let mut stmt = self.conn.prepare("SELECT path, size, mtime FROM tracks")?;
-            stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?.collect::<Result<_, _>>()?
+        let roots = self.folders()?;
+        let options = ScanOptions { roots, min_duration_secs: 0.0, magic_scan: false };
+        let cancelled = AtomicBool::new(false);
+        self.scan_with_options(&options, &cancelled, on_progress)
+    }
+
+    /// Scans the given roots with optional magic-byte matching, minimum duration filtering, and cancellation.
+    pub fn scan_with_options<F>(
+        &mut self,
+        options: &ScanOptions,
+        cancelled: &AtomicBool,
+        on_progress: F,
+    ) -> Result<ScanReport, LibraryError>
+    where
+        F: Fn(ScanProgress) + Sync,
+    {
+        let (found, dirs_scanned) = self.find_files_with(options, cancelled, &on_progress)?;
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(ScanReport { dirs_scanned, cancelled: true, ..ScanReport::default() });
+        }
+        let known: HashMap<String, (i64, i64, f64)> = {
+            let mut stmt = self.conn.prepare("SELECT path, size, mtime, duration FROM tracks")?;
+            stmt.query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?))))?
+                .collect::<Result<_, _>>()?
         };
 
-        let pending: Vec<&FoundFile> =
-            found.iter().filter(|file| known.get(&file.key) != Some(&(file.size, file.mtime))).collect();
+        let min_dur = options.min_duration_secs.max(0.0);
+        let mut pending = Vec::new();
+        let mut kept_keys = HashSet::with_capacity(found.len());
+        let mut pre_filtered_short = 0usize;
+
+        for file in &found {
+            if let Some(&(size, mtime, duration)) = known.get(&file.key)
+                && size == file.size
+                && mtime == file.mtime
+            {
+                if min_dur > 0.0 && duration < min_dur {
+                    pre_filtered_short += 1;
+                } else {
+                    kept_keys.insert(file.key.as_str());
+                }
+                continue;
+            }
+            pending.push(file);
+        }
+
         let reading = pending.len();
+        let matched_files = found.len();
         let next = AtomicUsize::new(0);
+        let filtered_counter = AtomicUsize::new(pre_filtered_short);
         let changed: Vec<(&FoundFile, Track)> = pending
             .par_iter()
-            .map(|file| {
+            .filter_map(|file| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return None;
+                }
                 let index = next.fetch_add(1, Ordering::Relaxed) + 1;
+                let track = tags::read(&file.path);
+                let too_short = (min_dur > 0.0 && track.duration < min_dur)
+                    || (options.magic_scan && track.duration <= 0.0 && !is_audio(&file.path));
+                let filtered_now = if too_short {
+                    filtered_counter.fetch_add(1, Ordering::Relaxed) + 1
+                } else {
+                    filtered_counter.load(Ordering::Relaxed)
+                };
                 on_progress(ScanProgress {
                     path: file.path.clone(),
                     index,
                     total: Some(reading),
                     step: ScanStep::Reading,
+                    dirs_scanned,
+                    matched_files,
+                    filtered_short: filtered_now,
                 });
-                (*file, tags::read(&file.path))
+                if too_short { None } else { Some((*file, track)) }
             })
             .collect();
-        let found_keys: HashSet<&str> = found.iter().map(|file| file.key.as_str()).collect();
-        let vanished: Vec<String> = known.into_keys().filter(|key| !found_keys.contains(key.as_str())).collect();
+
+        if cancelled.load(Ordering::Relaxed) {
+            return Ok(ScanReport {
+                dirs_scanned,
+                filtered_short: filtered_counter.load(Ordering::Relaxed),
+                cancelled: true,
+                ..ScanReport::default()
+            });
+        }
+
+        for (file, _) in &changed {
+            kept_keys.insert(file.key.as_str());
+        }
+        let vanished: Vec<String> = known.into_keys().filter(|key| !kept_keys.contains(key.as_str())).collect();
 
         let tx = self.conn.transaction()?;
         {
@@ -243,8 +332,23 @@ impl Library {
         let removed = delete_tracks(&tx, &vanished)?;
         tx.commit()?;
 
-        let report = ScanReport { updated: changed.len(), removed, total: found.len() };
-        tracing::info!(updated = report.updated, removed = report.removed, total = report.total, "library scanned");
+        let filtered_short = filtered_counter.load(Ordering::Relaxed);
+        let report = ScanReport {
+            updated: changed.len(),
+            removed,
+            total: kept_keys.len(),
+            dirs_scanned,
+            filtered_short,
+            cancelled: false,
+        };
+        tracing::info!(
+            updated = report.updated,
+            removed = report.removed,
+            total = report.total,
+            dirs_scanned = report.dirs_scanned,
+            filtered_short = report.filtered_short,
+            "library scanned"
+        );
         Ok(report)
     }
 
@@ -259,6 +363,72 @@ impl Library {
     pub fn track(&self, id: i64) -> Result<Option<Track>, LibraryError> {
         let mut stmt = self.conn.prepare(&format!("{TRACK_COLUMNS} WHERE id = ?1"))?;
         Ok(stmt.query_row([id], map_track).optional()?)
+    }
+
+    /// Renames a local audio file on disk (keeping its extension and sidecar .lrc) and updates the library row.
+    pub fn rename_track(&mut self, id: i64, new_stem: &str) -> Result<Track, LibraryError> {
+        let stem = new_stem.trim();
+        if stem.is_empty()
+            || stem.contains('/')
+            || stem.contains('\\')
+            || stem.contains('\0')
+            || stem == "."
+            || stem == ".."
+        {
+            return Err(LibraryError::Io {
+                path: PathBuf::from(stem),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid file name"),
+            });
+        }
+        let Some(existing) = self.track(id)? else {
+            return Err(LibraryError::Io {
+                path: PathBuf::from(id.to_string()),
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "track not found"),
+            });
+        };
+        let old_path = existing.path;
+        let Some(parent) = old_path.parent() else {
+            return Err(LibraryError::Io {
+                path: old_path,
+                source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "track has no parent directory"),
+            });
+        };
+        let ext = old_path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let new_file_name = if ext.is_empty() { stem.to_owned() } else { format!("{stem}.{ext}") };
+        let new_path = parent.join(new_file_name);
+        if new_path == old_path {
+            return self.track(id)?.ok_or_else(|| LibraryError::Io {
+                path: old_path,
+                source: std::io::Error::new(std::io::ErrorKind::NotFound, "track not found"),
+            });
+        }
+        if new_path.exists() {
+            return Err(LibraryError::Io {
+                path: new_path,
+                source: std::io::Error::new(std::io::ErrorKind::AlreadyExists, "a file with that name already exists"),
+            });
+        }
+        std::fs::rename(&old_path, &new_path).map_err(|source| LibraryError::Io { path: new_path.clone(), source })?;
+        let old_lrc = old_path.with_extension("lrc");
+        let new_lrc = new_path.with_extension("lrc");
+        if old_lrc.is_file() && !new_lrc.exists() {
+            let _ = std::fs::rename(&old_lrc, &new_lrc);
+        }
+        let refreshed = tags::read(&new_path);
+        let mtime = std::fs::metadata(&new_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs() as i64);
+        let new_key = utf8(&new_path)?;
+        self.conn.execute(
+            "UPDATE tracks SET path = ?1, title = ?2, artist = ?3, mtime = ?4 WHERE id = ?5",
+            params![new_key, refreshed.title, refreshed.artist, mtime, id],
+        )?;
+        self.track(id)?.ok_or_else(|| LibraryError::Io {
+            path: new_path,
+            source: std::io::Error::new(std::io::ErrorKind::NotFound, "track missing after rename"),
+        })
     }
 
     /// Every local playlist, the liked-songs list first.
@@ -307,19 +477,50 @@ impl Library {
         playlists::delete(&self.conn, playlist)
     }
 
-    fn find_files(&self, report: &impl Fn(ScanProgress)) -> Result<Vec<FoundFile>, LibraryError> {
+    fn find_files_with(
+        &self,
+        options: &ScanOptions,
+        cancelled: &AtomicBool,
+        report: &impl Fn(ScanProgress),
+    ) -> Result<(Vec<FoundFile>, usize), LibraryError> {
         let mut seen = HashSet::new();
         let mut files = Vec::new();
-        for folder in self.folders()? {
-            for entry in walkdir::WalkDir::new(&folder).follow_links(true).into_iter().filter_map(Result::ok) {
-                if !entry.file_type().is_file() || !is_audio(entry.path()) {
+        let mut dirs_scanned = 0usize;
+        for folder in &options.roots {
+            if cancelled.load(Ordering::Relaxed) {
+                break;
+            }
+            let walker = walkdir::WalkDir::new(folder).follow_links(false).into_iter().filter_entry(|entry| {
+                !entry.file_type().is_dir() || !magic::should_skip_dir(entry.path(), entry.depth())
+            });
+            for entry in walker.filter_map(Result::ok) {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                if entry.file_type().is_dir() {
+                    dirs_scanned += 1;
+                    report(ScanProgress {
+                        path: entry.into_path(),
+                        index: dirs_scanned,
+                        total: None,
+                        step: ScanStep::Dir,
+                        dirs_scanned,
+                        matched_files: files.len(),
+                        filtered_short: 0,
+                    });
+                    continue;
+                }
+                if !entry.file_type().is_file() {
+                    continue;
+                }
+                let Ok(meta) = entry.metadata() else { continue };
+                if !magic::probe_audio(entry.path(), meta.len(), options.magic_scan) {
                     continue;
                 }
                 let Some(key) = entry.path().to_str().map(str::to_owned) else {
                     tracing::warn!(path = %entry.path().display(), "skipping non UTF-8 path");
                     continue;
                 };
-                let Ok(meta) = entry.metadata() else { continue };
                 let mtime = meta
                     .modified()
                     .ok()
@@ -328,11 +529,19 @@ impl Library {
                 if seen.insert(key.clone()) {
                     let path = entry.into_path();
                     files.push(FoundFile { path: path.clone(), key, size: meta.len() as i64, mtime });
-                    report(ScanProgress { path, index: files.len(), total: None, step: ScanStep::Found });
+                    report(ScanProgress {
+                        path,
+                        index: files.len(),
+                        total: None,
+                        step: ScanStep::Found,
+                        dirs_scanned,
+                        matched_files: files.len(),
+                        filtered_short: 0,
+                    });
                 }
             }
         }
-        Ok(files)
+        Ok((files, dirs_scanned))
     }
 }
 

@@ -88,8 +88,9 @@ internal fun HomePage(
     onToggle: () -> Unit,
     action: (() -> Unit) -> Unit,
 ) {
-    FoliaApp.from(androidx.compose.ui.platform.LocalContext.current).appearanceVersion
-    val tab = remember { bridge.homeTab() }
+    val app = FoliaApp.from(androidx.compose.ui.platform.LocalContext.current)
+    app.appearanceVersion
+    val tab = app.homeTab
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val session by produceState(initialValue = SessionSnapshot(SessionPhase.RESOLVING, "", "", "", ""), bridge, lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
@@ -99,7 +100,7 @@ internal fun HomePage(
             }
         }
     }
-    val home by produceState(initialValue = HomeSnapshot(session, false, "", emptyList(), emptyList()), bridge, tab, lifecycle) {
+    val home by produceState(initialValue = HomeSnapshot(session, false, "", emptyList(), emptyList()), bridge, tab, session.provider, session.phase, lifecycle) {
         lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (isActive) {
                 value = withContext(Dispatchers.IO) {
@@ -127,6 +128,9 @@ internal fun HomePage(
     var controlsInset by remember { mutableStateOf(0.dp) }
     var savedCollectionKey by rememberSaveable { mutableStateOf<String?>(null) }
     var savedCollectionStyle by rememberSaveable { mutableIntStateOf(2) }
+    androidx.compose.runtime.LaunchedEffect(tab, session.provider) {
+        savedCollectionKey = null
+    }
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -142,7 +146,15 @@ internal fun HomePage(
                         if (online && session.phase != SessionPhase.SIGNED_IN) {
                             Guest(bridge, session.phase == SessionPhase.RESOLVING)
                         } else if (items.isEmpty()) {
-                            Text(bridge.t(if (tab == "local") "localMusic.noLocalMusic" else "home.loadingLibrary"), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                            if (tab == "local") {
+                                LocalEmptyState(
+                                    bridge = bridge,
+                                    shell = shell,
+                                    onOpenScan = { app.localScanSheetOpen = true },
+                                )
+                            } else {
+                                Text(bridge.t("home.loadingLibrary"), modifier = Modifier.align(Alignment.Center).padding(24.dp))
+                            }
                         } else {
                             val openTile = rememberUpdatedState<(WallItem) -> Unit> { item ->
                                 when (item.kind) {
@@ -163,11 +175,8 @@ internal fun HomePage(
                                 },
                             )
                         }
-                        if (LocalCornerNavigation.current?.insideAlbum != true) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(bottom = playerInset).avoidPlayer().onSizeChanged { controlsInset = with(density) { it.height.toDp() } }) {
-                            if (tab == "local") LocalTools(bridge, shell, action)
-                            if (message != null) {
-                                Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
-                            }
+                        if (LocalCornerNavigation.current?.insideAlbum != true && message != null) Column(Modifier.align(Alignment.BottomStart).fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)).padding(bottom = playerInset).avoidPlayer().onSizeChanged { controlsInset = with(density) { it.height.toDp() } }) {
+                            Text(message, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 16.dp))
                         }
                     }
                 }
@@ -218,25 +227,43 @@ private fun Guest(bridge: FoliaBridge, resolving: Boolean) {
 }
 
 @Composable
-private fun scanLabel(bridge: FoliaBridge, shell: Shell): String {
-    val scan = shell.scan
-    return when (scan.phase) {
-        io.github.techuouo520.folia.bridge.ScanPhase.RUNNING -> "${bridge.t("localMusic.importing")} ${scan.seen}"
-        io.github.techuouo520.folia.bridge.ScanPhase.FAILED -> stringResource(R.string.scan_failed) + ": " + scan.error
-        io.github.techuouo520.folia.bridge.ScanPhase.DONE -> stringResource(R.string.scan_result, scan.updated, scan.removed, scan.total)
-        else -> ""
-    }
-}
-
-@Composable
-private fun LocalTools(bridge: FoliaBridge, shell: Shell, action: (() -> Unit) -> Unit) {
-    var folder by remember { mutableStateOf(runCatching { bridge.musicFolder() }.getOrDefault("/storage/emulated/0/Music")) }
-    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-        OutlinedTextField(value = folder, onValueChange = { folder = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(stringResource(R.string.music_folder_label)) })
-        Text(scanLabel(bridge, shell), style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton(onClick = { action { bridge.setMusicFolder(folder.trim()); bridge.startScan() } }) { Text(bridge.t("localMusic.importFolder")) }
-            TextButton(onClick = { action { bridge.startScan() } }) { Text(bridge.t("options.refresh")) }
+private fun LocalEmptyState(bridge: FoliaBridge, shell: Shell, onOpenScan: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    val running = shell.scan.phase == io.github.techuouo520.folia.bridge.ScanPhase.RUNNING
+    Box(Modifier.fillMaxSize().safeDrawingPadding().padding(horizontal = 32.dp), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.widthIn(max = 320.dp).avoidPlayer(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                if (running) "正在扫描本地音乐…" else bridge.t("localMusic.noLocalMusic"),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                if (running) "已扫描 ${shell.scan.dirsScanned} 个目录 · 匹配 ${shell.scan.seen} 个音频"
+                else "支持全盘或指定目录扫描，自动识别音频文件头并过滤过短提示音",
+                modifier = Modifier.widthIn(max = 280.dp),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                lineHeight = 22.sp,
+            )
+            Box(
+                Modifier.padding(top = 4.dp)
+                    .background(accent, androidx.compose.foundation.shape.CircleShape)
+                    .clickable(onClick = onOpenScan)
+                    .padding(horizontal = 22.dp, vertical = 11.dp),
+            ) {
+                Text(
+                    if (running) "查看扫描进度" else "扫描本地音乐",
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
         }
     }
 }

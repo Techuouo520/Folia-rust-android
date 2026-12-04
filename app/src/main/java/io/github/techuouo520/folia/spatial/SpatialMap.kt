@@ -90,6 +90,7 @@ fun SpatialMap(
     onToggle: () -> Unit, onNext: (SpatialItem) -> Unit,
     isFavorite: (SpatialItem) -> Boolean, onFavorite: (SpatialItem) -> Unit,
     onDislike: (SpatialItem) -> Unit, modifier: Modifier = Modifier,
+    onRename: ((SpatialItem) -> Unit)? = null,
     bottomInset: Dp = 0.dp,
     onFramePresented: () -> Unit = {},
     initialStyle: Int = 2,
@@ -118,7 +119,7 @@ fun SpatialMap(
     var readySignalled by remember { mutableStateOf(false) }
     val context=LocalContext.current
     val hdrEnabled=FoliaApp.from(context).displaySettings.hdrEnabled
-    val callbacks=rememberUpdatedState(MapActions(onPlay,onToggle,onNext,isFavorite,onFavorite,onDislike,onPreload))
+    val callbacks=rememberUpdatedState(MapActions(onPlay,onToggle,onNext,isFavorite,onFavorite,onDislike,onPreload,onRename))
     val controller=remember { MapController(context,source,initialStyle,sceneActive,if(chrome) DailySpatialCovers.INITIAL_PREVIEWS else 48) { callbacks.value } }
     val gripGate = LocalGripGate.current
     SideEffect { controller.gripGate = gripGate }
@@ -328,7 +329,7 @@ fun SpatialMap(
 }
 
 private data class MapActions(val play: (SpatialItem)->Unit,val toggle: ()->Unit,val next: (SpatialItem)->Unit,
-    val favorite: (SpatialItem)->Boolean,val toggleFavorite: (SpatialItem)->Unit,val dislike: (SpatialItem)->Unit,val preload: (SpatialItem)->Unit)
+    val favorite: (SpatialItem)->Boolean,val toggleFavorite: (SpatialItem)->Unit,val dislike: (SpatialItem)->Unit,val preload: (SpatialItem)->Unit,val rename: ((SpatialItem)->Unit)?)
 
 private class MapController(context: Context,source: (String)->ByteArray?,initialStyle: Int,initiallyVisible: Boolean,private val previewLimit: Int,val actions: ()->MapActions) : AutoCloseable {
     val density=context.resources.displayMetrics.density
@@ -834,15 +835,26 @@ private fun MapActionsOverlay(controller: MapController,frame: FloatArray,items:
     val material=Color(controller.menuMaterial(item,dark))
     repeat(4) { i ->
         val o=A+96+i*4;val alpha=frame[A+116+i]
-        val split = i == 3 && !item.collection && frame[A+4] == frame[A+22] && frame[A+5].toInt() == controller.playingIndex
-        val w = if(split) (frame[o+2]-6f)*.5f else frame[o+2]
-        if (split && alpha>.005f) SpatialActionTile(4,"歌词",false,false,material,
-            enabled=alpha>.6f&&frame[A+3]==1f&&frame[A+26]<.5f,
+        val canLyrics = i == 3 && !item.collection && frame[A+4] == frame[A+22] && frame[A+5].toInt() == controller.playingIndex
+        val canRename = i == 3 && !item.collection && SpatialCoverSource.isLocal(item.coverUrl) && controller.actions().rename != null
+        val slots = 1 + (if (canRename) 1 else 0) + (if (canLyrics) 1 else 0)
+        val w = if (slots > 1) (frame[o+2] - 6f * (slots - 1)) / slots else frame[o+2]
+        val tileEnabled = alpha>.6f&&frame[A+3]==1f&&frame[A+26]<.5f
+        if (canRename && alpha>.005f) SpatialActionTile(5,"重命名",false,false,material,
+            enabled=tileEnabled,
             modifier=Modifier.offset((frame[o]+w+6f).dp,frame[o+1].dp)
+                .size(w.coerceAtLeast(1f).dp,frame[o+3].coerceAtLeast(1f).dp)
+                .graphicsLayer {this.alpha=alpha.coerceIn(0f,1f)}) {
+                controller.command(16)
+                controller.actions().rename?.invoke(item)
+            }
+        if (canLyrics && alpha>.005f) SpatialActionTile(4,"歌词",false,false,material,
+            enabled=tileEnabled,
+            modifier=Modifier.offset((frame[o]+(w+6f)*(slots-1)).dp,frame[o+1].dp)
                 .size(w.coerceAtLeast(1f).dp,frame[o+3].coerceAtLeast(1f).dp)
                 .graphicsLayer {this.alpha=alpha.coerceIn(0f,1f)}) { controller.openPlayingLyrics(frame[A+4].toInt()) }
         if(alpha>.005f) SpatialActionTile(i,labels[i],item.collection,favorite,material,
-            enabled=alpha>.6f&&frame[A+3]==1f&&frame[A+26]<.5f,
+            enabled=tileEnabled,
             modifier=Modifier.offset(frame[o].dp,frame[o+1].dp)
                 .size(w.coerceAtLeast(1f).dp,frame[o+3].coerceAtLeast(1f).dp)
                 .graphicsLayer {this.alpha=alpha.coerceIn(0f,1f)}) {

@@ -156,6 +156,7 @@ impl Client {
         let response = request.send().await?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
+            tracing::warn!(status = status.as_u16(), "qishui request rejected with auth http status");
             return Err(OmniError::SignedOut);
         }
         let response = response.error_for_status()?;
@@ -200,10 +201,14 @@ impl Client {
         let url = self.query(&format!("https://open.douyin.com{PREFIX}{path}"), &[])?;
         if let Some(credential) = credential.as_ref().filter(|_| account) {
             let headers = guard_headers(credential, path, &self.rng)?;
-            return match self.http(url, Some(Body::Json(body)), headers).await {
-                Err(OmniError::Platform(TOKEN_EXPIRED)) => Err(OmniError::SignedOut),
-                other => data_of(other?.0),
-            };
+            match self.http(url.clone(), Some(Body::Json(body.clone())), headers).await {
+                Ok((data, _)) => return data_of(data),
+                Err(OmniError::SignedOut | OmniError::Platform(TOKEN_EXPIRED)) if RETRYABLE.contains(&path) => {
+                    tracing::info!(path, "qishui account read rejected, falling back to public client token");
+                }
+                Err(OmniError::Platform(TOKEN_EXPIRED)) => return Err(OmniError::SignedOut),
+                Err(error) => return Err(error),
+            }
         }
         let mut renew = false;
         loop {
@@ -246,7 +251,10 @@ fn checked(data: &Value) -> Result<(), OmniError> {
     let code = number(data.get("err_no")).or_else(|| number(data.pointer("/data/error_code"))).unwrap_or(0);
     match code {
         0 => Ok(()),
-        code if AUTH_CODES.contains(&code) && code != TOKEN_EXPIRED => Err(OmniError::SignedOut),
+        code if AUTH_CODES.contains(&code) && code != TOKEN_EXPIRED => {
+            tracing::warn!(err_no = code, "qishui response returned auth error code");
+            Err(OmniError::SignedOut)
+        }
         code => Err(OmniError::Platform(code)),
     }
 }

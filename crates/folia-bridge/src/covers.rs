@@ -41,6 +41,7 @@ struct Queue {
 }
 
 type CoverFn = dyn Fn(&str, u32) -> Result<Vec<u8>, String> + Send + Sync;
+type LocalCoverFn = dyn Fn(&Path, u32) -> Option<Vec<u8>> + Send + Sync;
 
 pub(crate) struct CoverHost {
     cache: Arc<Mutex<CoverCache<String, Cached>>>,
@@ -50,7 +51,7 @@ pub(crate) struct CoverHost {
 }
 
 impl CoverHost {
-    pub(crate) fn start(fetch_url: Arc<CoverFn>) -> Self {
+    pub(crate) fn start(fetch_url: Arc<CoverFn>, match_local: Arc<LocalCoverFn>) -> Self {
         let cache = Arc::new(Mutex::new(CoverCache::new(COVER_BYTES)));
         let pending = Arc::new(Mutex::new(HashSet::new()));
         let queue = Arc::new((Mutex::new(Queue { items: VecDeque::new(), closed: false }), Condvar::new()));
@@ -60,6 +61,7 @@ impl CoverHost {
             let pending = Arc::clone(&pending);
             let queue = Arc::clone(&queue);
             let fetch_url = Arc::clone(&fetch_url);
+            let match_local = Arc::clone(&match_local);
             let spawned = std::thread::Builder::new().name(format!("folia-cover-{index}")).spawn(move || {
                 loop {
                     let ask = {
@@ -74,7 +76,7 @@ impl CoverHost {
                         guard.items.pop_front()
                     };
                     let Some(ask) = ask else { continue };
-                    let decoded = load_bytes(&ask, fetch_url.as_ref());
+                    let decoded = load_bytes(&ask, fetch_url.as_ref(), match_local.as_ref());
                     let bytes = match &decoded {
                         Cached::Ready { bytes } => bytes.len(),
                         Cached::Missing | Cached::RetryAfter(_) => 64,
@@ -180,7 +182,7 @@ impl Drop for CoverHost {
     }
 }
 
-fn load_bytes(ask: &CoverAsk, fetch_url: &CoverFn) -> Cached {
+fn load_bytes(ask: &CoverAsk, fetch_url: &CoverFn, match_local: &LocalCoverFn) -> Cached {
     let edge = u32::try_from(ask.width.max(ask.height)).unwrap_or(1).max(1);
     if !ask.path.is_empty()
         && let Some(bytes) = cover_bytes(Path::new(&ask.path)).filter(|bytes| !bytes.is_empty())
@@ -188,6 +190,11 @@ fn load_bytes(ask: &CoverAsk, fetch_url: &CoverFn) -> Cached {
         return Cached::Ready { bytes };
     }
     if ask.url.is_empty() {
+        if !ask.path.is_empty()
+            && let Some(bytes) = match_local(Path::new(&ask.path), edge).filter(|bytes| !bytes.is_empty())
+        {
+            return Cached::Ready { bytes };
+        }
         return Cached::Missing;
     }
     match fetch_url(&ask.url, edge) {
@@ -209,10 +216,10 @@ mod tests {
             width: 1024,
             height: 1024,
         };
-        assert!(matches!(load_bytes(&ask, &|_, _| Err("offline".into())), Cached::RetryAfter(_)));
+        assert!(matches!(load_bytes(&ask, &|_, _| Err("offline".into()), &|_, _| None), Cached::RetryAfter(_)));
         assert!(matches!(load_bytes(&ask, &|url, edge| {
             assert_eq!((url, edge), ("cover", 1024));
             Ok(vec![1, 2, 3])
-        }), Cached::Ready { bytes } if bytes == [1, 2, 3]));
+        }, &|_, _| None), Cached::Ready { bytes } if bytes == [1, 2, 3]));
     }
 }

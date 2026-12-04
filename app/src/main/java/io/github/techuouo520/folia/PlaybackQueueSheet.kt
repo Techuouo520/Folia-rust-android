@@ -3,7 +3,20 @@ package io.github.techuouo520.folia
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -102,11 +115,6 @@ internal fun PlaybackQueueOverlay(
     val radius = motion.radius()
     val bubbleAlpha = if (open) 1f else (p * 5f).coerceIn(0f, 1f)
     val contentPose = motion.content(widthDp * 0.5f, sheetHeight * 0.5f)
-    val repeatLabel = when (playback.repeatMode) {
-        RepeatMode.OFF -> "顺序"
-        RepeatMode.ALL -> "列表循环"
-        RepeatMode.ONE -> "单曲循环"
-    }
 
     Box(Modifier.fillMaxSize()) {
         Box(
@@ -158,18 +166,10 @@ internal fun PlaybackQueueOverlay(
                             modifier = Modifier.weight(1f),
                             maxLines = 1,
                         )
-                        Box(
-                            Modifier.clip(CircleShape)
-                                .background(colors.onSurface.copy(alpha = 0.08f))
-                                .clickable(role = Role.Button, onClickLabel = "切换循环模式", onClick = onCycleRepeat)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                        ) {
-                            Text(
-                                repeatLabel,
-                                color = colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
+                        RepeatModePill(
+                            mode = playback.repeatMode,
+                            onClick = onCycleRepeat,
+                        )
                         if (playback.queueIndex in tracks.indices) {
                             Box(
                                 Modifier.clip(CircleShape)
@@ -266,6 +266,97 @@ internal fun PlaybackQueueOverlay(
             }
         }
     }
+
+// Animated pill for cycling Off / All / One / Shuffle playback modes with zero-latency optimistic UI.
+@Composable
+internal fun RepeatModePill(
+    mode: RepeatMode,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    var displayMode by remember { mutableStateOf(mode) }
+    var optimisticAt by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(mode) {
+        val elapsed = android.os.SystemClock.uptimeMillis() - optimisticAt
+        if (elapsed > 450L || mode == displayMode) {
+            displayMode = mode
+        }
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        label = "repeatPressScale",
+    )
+    val highlighted = displayMode != RepeatMode.OFF
+    val bgColor by animateColorAsState(
+        targetValue = if (highlighted) colors.primary.copy(alpha = 0.14f) else colors.onSurface.copy(alpha = 0.08f),
+        animationSpec = tween(200),
+        label = "repeatBg",
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (highlighted) colors.primary else colors.onSurfaceVariant,
+        animationSpec = tween(200),
+        label = "repeatText",
+    )
+    Box(
+        modifier
+            .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+            .clip(CircleShape)
+            .background(bgColor)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = "切换播放模式",
+            ) {
+                optimisticAt = android.os.SystemClock.uptimeMillis()
+                displayMode = when (displayMode) {
+                    RepeatMode.OFF -> RepeatMode.ALL
+                    RepeatMode.ALL -> RepeatMode.ONE
+                    RepeatMode.ONE -> RepeatMode.SHUFFLE
+                    RepeatMode.SHUFFLE -> RepeatMode.OFF
+                }
+                onClick()
+            }
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedContent(
+            targetState = displayMode,
+            contentAlignment = Alignment.Center,
+            transitionSpec = {
+                (slideInVertically(tween(180)) { it / 2 } + fadeIn(tween(180)))
+                    .togetherWith(slideOutVertically(tween(140)) { -it / 2 } + fadeOut(tween(140)))
+                    .using(
+                        SizeTransform(clip = true) { _, _ ->
+                            spring(dampingRatio = 0.84f, stiffness = 460f)
+                        },
+                    )
+            },
+            label = "repeatLabel",
+        ) { target ->
+            val label = when (target) {
+                RepeatMode.OFF -> "顺序"
+                RepeatMode.ALL -> "列表循环"
+                RepeatMode.ONE -> "单曲循环"
+                RepeatMode.SHUFFLE -> "随机播放"
+            }
+            Text(
+                label,
+                color = textColor,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (target != RepeatMode.OFF) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
+    }
+}
 
 @Composable
 internal fun QueueGlyph(color: Color, modifier: Modifier = Modifier) {

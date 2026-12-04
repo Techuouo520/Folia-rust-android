@@ -538,7 +538,8 @@ impl Playback {
         let mode = match self.queue.repeat {
             Repeat::Off => RepeatMode::All,
             Repeat::All => RepeatMode::One,
-            Repeat::One => RepeatMode::Off,
+            Repeat::One => RepeatMode::Shuffle,
+            Repeat::Shuffle => RepeatMode::Off,
         };
         self.queue.repeat = mode.into();
         tracing::info!(?mode, "repeat mode set");
@@ -848,7 +849,10 @@ impl Playback {
         let commands = self.commands.clone();
         let spawned = std::thread::Builder::new().name("folia-lyrics".into()).spawn(move || {
             let result = if provider.is_empty() || song.is_empty() {
-                Ok(folia_library::lyrics_for(&path))
+                match folia_library::lyrics_for(&path) {
+                    Some(local) => Ok(Some(local)),
+                    None => fetch("", &path.to_string_lossy()),
+                }
             } else {
                 fetch(&provider, &song)
             };
@@ -1408,6 +1412,7 @@ impl From<RepeatMode> for Repeat {
             RepeatMode::Off => Repeat::Off,
             RepeatMode::All => Repeat::All,
             RepeatMode::One => Repeat::One,
+            RepeatMode::Shuffle => Repeat::Shuffle,
         }
     }
 }
@@ -1418,6 +1423,7 @@ impl From<Repeat> for RepeatMode {
             Repeat::Off => RepeatMode::Off,
             Repeat::All => RepeatMode::All,
             Repeat::One => RepeatMode::One,
+            Repeat::Shuffle => RepeatMode::Shuffle,
         }
     }
 }

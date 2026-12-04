@@ -1,15 +1,16 @@
-// Background scan of one music folder into the library database under the app data directory.
+// Background scan of local music folders into the library database under the app data directory.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use folia_library::{Library, LibraryError, ScanProgress, ScanReport, ScanStep, has_cover};
+use folia_library::{Library, LibraryError, ScanOptions, ScanProgress, ScanReport, ScanStep, has_cover};
 use parking_lot::Mutex;
 
 use crate::{BridgeError, CoverImage, LibraryTrack, ScanPhase, ScanSnapshot};
 
 const DEFAULT_MUSIC_FOLDER: &str = "/storage/emulated/0/Music";
+const FULL_STORAGE_ROOT: &str = "/storage/emulated/0";
 
 struct LibraryInner {
     library: Library,
@@ -20,6 +21,7 @@ pub(crate) struct LibraryHost {
     inner: Arc<Mutex<LibraryInner>>,
     snapshot: Arc<Mutex<ScanSnapshot>>,
     running: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
 }
 
 struct ScanGuard {
@@ -48,6 +50,7 @@ impl LibraryHost {
             inner: Arc::new(Mutex::new(LibraryInner { library, covers: HashMap::new() })),
             snapshot: Arc::new(Mutex::new(ScanSnapshot::default())),
             running: Arc::new(AtomicBool::new(false)),
+            cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -58,6 +61,12 @@ impl LibraryHost {
             Some(path) => path_string(&path),
             None => Ok(DEFAULT_MUSIC_FOLDER.to_owned()),
         }
+    }
+
+    pub(crate) fn folders(&self) -> Result<Vec<String>, BridgeError> {
+        let guard = self.inner.lock();
+        let folders = guard.library.folders().map_err(lib_err)?;
+        folders.into_iter().map(|path| path_string(&path)).collect()
     }
 
     pub(crate) fn set_folder(&self, path: &str) -> Result<(), BridgeError> {
@@ -78,22 +87,53 @@ impl LibraryHost {
         Ok(())
     }
 
+    pub(crate) fn add_folder(&self, path: &str) -> Result<(), BridgeError> {
+        let folder = PathBuf::from(path);
+        if path.is_empty() || !folder.is_absolute() {
+            tracing::warn!(path, "music folder must be absolute");
+            return Err(BridgeError::InvalidDirectory);
+        }
+        let guard = self.inner.lock();
+        guard.library.add_folder(&folder).map_err(lib_err)?;
+        tracing::info!(folder = %folder.display(), "music folder added");
+        Ok(())
+    }
+
+    pub(crate) fn remove_folder(&self, path: &str) -> Result<(), BridgeError> {
+        let folder = PathBuf::from(path);
+        let mut guard = self.inner.lock();
+        guard.library.remove_folder(&folder).map_err(lib_err)?;
+        tracing::info!(folder = %folder.display(), "music folder removed");
+        Ok(())
+    }
+
     pub(crate) fn start_scan(&self) -> Result<(), BridgeError> {
+        self.start_scan_with(false, 30, true)
+    }
+
+    pub(crate) fn start_scan_with(
+        &self,
+        scan_all: bool,
+        min_duration_secs: i32,
+        magic_scan: bool,
+    ) -> Result<(), BridgeError> {
         if self.running.swap(true, Ordering::AcqRel) {
             tracing::info!("library scan already running");
             return Ok(());
         }
+        self.cancelled.store(false, Ordering::Release);
         {
             let mut snapshot = self.snapshot.lock();
-            snapshot.phase = ScanPhase::Running;
-            snapshot.error.clear();
+            *snapshot = ScanSnapshot { phase: ScanPhase::Running, stage: "dirs".to_owned(), ..ScanSnapshot::default() };
         }
         let inner = Arc::clone(&self.inner);
         let snapshot = Arc::clone(&self.snapshot);
         let running = Arc::clone(&self.running);
+        let cancelled = Arc::clone(&self.cancelled);
+        let min_duration = f64::from(min_duration_secs.max(0));
         let spawned = std::thread::Builder::new().name("folia-scan".into()).spawn(move || {
             let guard = ScanGuard { running, snapshot: Arc::clone(&snapshot) };
-            let outcome = scan_folder(&inner, &snapshot);
+            let outcome = scan_folders(&inner, &snapshot, &cancelled, scan_all, min_duration, magic_scan);
             publish(&snapshot, outcome);
             drop(guard);
         });
@@ -105,8 +145,12 @@ impl LibraryHost {
             tracing::error!(error = &error as &dyn std::error::Error, "cannot start library scan");
             return Err(BridgeError::Library { reason: error.to_string() });
         }
-        tracing::info!("library scan started");
+        tracing::info!(scan_all, min_duration_secs, magic_scan, "library scan started");
         Ok(())
+    }
+
+    pub(crate) fn cancel_scan(&self) {
+        self.cancelled.store(true, Ordering::Release);
     }
 
     pub(crate) fn snapshot(&self) -> ScanSnapshot {
@@ -123,6 +167,14 @@ impl LibraryHost {
         let guard = self.inner.lock();
         let Some(track) = guard.library.track(track_id).map_err(lib_err)? else { return Ok(None) };
         Ok(Some(to_track(&guard.covers, track)?))
+    }
+
+    pub(crate) fn rename_track(&self, track_id: i64, new_name: &str) -> Result<LibraryTrack, BridgeError> {
+        let mut guard = self.inner.lock();
+        let updated = guard.library.rename_track(track_id, new_name).map_err(lib_err)?;
+        guard.covers.insert(updated.id, has_cover(&updated.path));
+        tracing::info!(track_id, path = %updated.path.display(), "local track renamed");
+        to_track(&guard.covers, updated)
     }
 
     pub(crate) fn cover(&self, track_id: i64, edge: i32) -> Result<Option<CoverImage>, BridgeError> {
@@ -146,28 +198,55 @@ impl LibraryHost {
     }
 }
 
-fn scan_folder(inner: &Mutex<LibraryInner>, snapshot: &Mutex<ScanSnapshot>) -> Result<ScanReport, BridgeError> {
+fn scan_folders(
+    inner: &Mutex<LibraryInner>,
+    snapshot: &Mutex<ScanSnapshot>,
+    cancelled: &AtomicBool,
+    scan_all: bool,
+    min_duration_secs: f64,
+    magic_scan: bool,
+) -> Result<ScanReport, BridgeError> {
     let mut guard = inner.lock();
-    if guard.library.folders().map_err(lib_err)?.is_empty() {
-        guard.library.add_folder(Path::new(DEFAULT_MUSIC_FOLDER)).map_err(lib_err)?;
-        tracing::info!(folder = DEFAULT_MUSIC_FOLDER, "using the default music folder");
+    let roots = if scan_all {
+        vec![PathBuf::from(FULL_STORAGE_ROOT)]
+    } else {
+        let saved = guard.library.folders().map_err(lib_err)?;
+        if saved.is_empty() {
+            guard.library.add_folder(Path::new(DEFAULT_MUSIC_FOLDER)).map_err(lib_err)?;
+            tracing::info!(folder = DEFAULT_MUSIC_FOLDER, "using the default music folder");
+            vec![PathBuf::from(DEFAULT_MUSIC_FOLDER)]
+        } else {
+            saved
+        }
+    };
+    let options = ScanOptions { roots, min_duration_secs, magic_scan };
+    let report = guard
+        .library
+        .scan_with_options(&options, cancelled, |progress| note_progress(snapshot, &progress))
+        .map_err(lib_err)?;
+    if !report.cancelled {
+        let tracks = guard.library.tracks().map_err(lib_err)?;
+        let mut covers = HashMap::with_capacity(tracks.len());
+        for track in &tracks {
+            covers.insert(track.id, has_cover(&track.path));
+        }
+        guard.covers = covers;
     }
-    let report = guard.library.scan_with(|progress| note_progress(snapshot, &progress)).map_err(lib_err)?;
-    let tracks = guard.library.tracks().map_err(lib_err)?;
-    let mut covers = HashMap::with_capacity(tracks.len());
-    for track in &tracks {
-        covers.insert(track.id, has_cover(&track.path));
-    }
-    guard.covers = covers;
     Ok(report)
 }
 
 fn note_progress(snapshot: &Mutex<ScanSnapshot>, progress: &ScanProgress) {
     let mut current = snapshot.lock();
     current.current_file = progress.path.display().to_string();
+    current.dirs_scanned = as_i32(progress.dirs_scanned);
+    current.seen = as_i32(progress.matched_files);
+    current.filtered_short = as_i32(progress.filtered_short);
     match progress.step {
-        ScanStep::Found => current.seen = as_i32(progress.index),
+        ScanStep::Dir | ScanStep::Found => {
+            current.stage = "dirs".to_owned();
+        }
         ScanStep::Reading => {
+            current.stage = "reading".to_owned();
             current.reading = as_i32(progress.index);
             current.reading_total = progress.total.map(as_i32).unwrap_or(0);
         }
@@ -182,16 +261,23 @@ fn publish(snapshot: &Mutex<ScanSnapshot>, outcome: Result<ScanReport, BridgeErr
             current.updated = as_i32(report.updated);
             current.removed = as_i32(report.removed);
             current.total = as_i32(report.total);
+            current.dirs_scanned = as_i32(report.dirs_scanned);
+            current.filtered_short = as_i32(report.filtered_short);
+            current.stage = if report.cancelled { "cancelled".to_owned() } else { "done".to_owned() };
             current.error.clear();
             tracing::info!(
                 updated = current.updated,
                 removed = current.removed,
                 total = current.total,
+                dirs = current.dirs_scanned,
+                filtered_short = current.filtered_short,
+                cancelled = report.cancelled,
                 "library scan finished"
             );
         }
         Err(error) => {
             current.phase = ScanPhase::Failed;
+            current.stage = "failed".to_owned();
             current.error = error.to_string();
         }
     }

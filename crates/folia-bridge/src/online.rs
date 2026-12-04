@@ -16,6 +16,7 @@ use parking_lot::Mutex;
 use crate::BridgeError;
 
 pub(crate) type CoverFn = dyn Fn(&str, u32) -> Result<Vec<u8>, String> + Send + Sync;
+pub(crate) type LocalCoverFn = dyn Fn(&Path, u32) -> Option<Vec<u8>> + Send + Sync;
 pub(crate) type AudioFn =
     dyn Fn(Track, AudioQuality, Vec<PathBuf>, Arc<AtomicBool>) -> Result<AudioInput, AudioFailure> + Send + Sync;
 pub(crate) type LyricsFn = dyn Fn(&str, &str) -> Result<Option<Lyrics>, String> + Send + Sync;
@@ -102,6 +103,7 @@ struct State {
     login_task: Option<tokio::task::AbortHandle>,
     login: LoginView,
     session: SessionView,
+    accounts: HashMap<String, Account>,
     search_generation: u64,
     search: SearchView,
     playlists: Slot<Vec<Collection>>,
@@ -110,6 +112,7 @@ struct State {
     explore: Slot<Vec<ExploreSection>>,
     collections: HashMap<String, Collection>,
     open: HashMap<String, Slot<Vec<Track>>>,
+    local_matches: HashMap<String, Option<Track>>,
 }
 
 impl State {
@@ -125,6 +128,7 @@ impl State {
                 nickname: String::new(),
                 avatar_url: String::new(),
             },
+            accounts: HashMap::new(),
             search_generation: 0,
             search: SearchView {
                 loading: false,
@@ -140,6 +144,7 @@ impl State {
             explore: Slot::default(),
             collections: HashMap::new(),
             open: HashMap::new(),
+            local_matches: HashMap::new(),
         }
     }
 }
@@ -289,11 +294,58 @@ impl OnlineHost {
         })
     }
 
+    pub(crate) fn clear_local_match_cache(&self) {
+        self.state.lock().local_matches.clear();
+    }
+
+    pub(crate) fn local_cover_matcher(&self) -> Arc<LocalCoverFn> {
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        let handle = self.runtime.handle().clone();
+        Arc::new(move |path: &Path, px: u32| {
+            let omni = omni.clone();
+            let state = Arc::clone(&state);
+            let path = path.to_owned();
+            handle.block_on(async move {
+                let matched = match_local_track(&omni, &state, &path).await?;
+                let url = matched.cover_url?;
+                if url.is_empty() {
+                    return None;
+                }
+                let cached = omni.fetch_cover(&url, px.max(1)).await.ok()?;
+                std::fs::read(&cached).ok().filter(|b| !b.is_empty())
+            })
+        })
+    }
+
     pub(crate) fn lyrics_fetcher(&self) -> Arc<LyricsFn> {
         let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
         let handle = self.runtime.handle().clone();
         Arc::new(move |provider: &str, song: &str| {
             let omni = omni.clone();
+            let state = Arc::clone(&state);
+            if provider.is_empty() {
+                let path = PathBuf::from(song);
+                return handle.block_on(async move {
+                    let Some(matched) = match_local_track(&omni, &state, &path).await else {
+                        return Ok(None);
+                    };
+                    let Some(online_id) = matched.online else {
+                        return Ok(None);
+                    };
+                    tracing::info!(
+                        path = %path.display(),
+                        provider = %online_id.provider,
+                        song_id = %online_id.id,
+                        "local lyrics matched online"
+                    );
+                    tokio::time::timeout(std::time::Duration::from_secs(20), omni.lyrics(&online_id))
+                        .await
+                        .map_err(|_| "lyrics request timed out".to_owned())
+                        .and_then(|inner| inner.map_err(|error| error.to_string()))
+                });
+            }
             let song = OnlineId { provider: provider.to_owned(), id: song.to_owned() };
             tracing::info!(provider = %song.provider, song_id = %song.id, "online lyrics fetch started");
             handle.block_on(async move {
@@ -352,19 +404,28 @@ impl OnlineHost {
             })
             .await
             .unwrap_or_default();
+            let mut activated = false;
             for id in ids {
                 match omni.account(&id).await {
                     Ok(Some(account)) => {
-                        let playlists = omni.user_playlists(&id, &account.id).await.unwrap_or_else(|error| {
-                            tracing::warn!(provider = %id, error = &error as &dyn std::error::Error, "playlists were not read");
-                            Vec::new()
-                        });
-                        let mut guard = state.lock();
-                        remember_all(&mut guard, &playlists);
-                        guard.playlists = Slot { loading: false, error: String::new(), value: Some(playlists) };
-                        guard.session = session_in(&id, &account);
-                        tracing::info!(provider = %id, user = %account.id, "session restored");
-                        return;
+                        if !activated {
+                            let playlists = omni.user_playlists(&id, &account.id).await.unwrap_or_else(|error| {
+                                tracing::warn!(provider = %id, error = &error as &dyn std::error::Error, "playlists were not read");
+                                Vec::new()
+                            });
+                            let mut guard = state.lock();
+                            guard.accounts.insert(id.clone(), account.clone());
+                            if guard.session.phase != SessionPhase::SignedIn {
+                                remember_all(&mut guard, &playlists);
+                                guard.playlists = Slot { loading: false, error: String::new(), value: Some(playlists) };
+                                guard.session = session_in(&id, &account);
+                            }
+                            activated = true;
+                            tracing::info!(provider = %id, user = %account.id, "session restored");
+                        } else {
+                            state.lock().accounts.insert(id.clone(), account.clone());
+                            tracing::info!(provider = %id, user = %account.id, "secondary session restored");
+                        }
                     }
                     Ok(None) => {
                         let omni = omni.clone();
@@ -376,8 +437,13 @@ impl OnlineHost {
                     }
                 }
             }
-            state.lock().session.phase = SessionPhase::SignedOut;
-            tracing::info!("no online session");
+            if !activated {
+                let mut guard = state.lock();
+                if guard.session.phase == SessionPhase::Resolving {
+                    guard.session.phase = SessionPhase::SignedOut;
+                }
+                tracing::info!("no online session");
+            }
         });
     }
 
@@ -495,6 +561,10 @@ impl OnlineHost {
                         match login_request(&state, generation, 30, omni.account(&provider)).await {
                             Some(Some(account)) => {
                                 if update_login(&state, generation, |guard| {
+                                    guard.accounts.insert(provider.clone(), account.clone());
+                                    if guard.session.provider != provider {
+                                        clear_feeds(guard);
+                                    }
                                     guard.session = session_in(&provider, &account);
                                     guard.login.phase = LoginPhase::Confirmed;
                                     guard.login.message = account.nickname.clone();
@@ -541,9 +611,64 @@ impl OnlineHost {
         self.state.lock().session.clone()
     }
 
-    pub(crate) fn begin_logout(&self) {
+    pub(crate) fn signed_in_accounts(&self) -> Vec<(String, Account)> {
+        let guard = self.state.lock();
+        self.omni
+            .platforms()
+            .into_iter()
+            .filter_map(|p| guard.accounts.get(p.id).cloned().map(|account| (p.id.to_owned(), account)))
+            .collect()
+    }
+
+    pub(crate) fn switch_provider(&self, provider: &str) -> bool {
         self.cancel_login();
+        let account = {
+            let mut guard = self.state.lock();
+            let Some(account) = guard.accounts.get(provider).cloned() else {
+                return false;
+            };
+            if guard.session.phase == SessionPhase::SignedIn && guard.session.provider == provider {
+                return true;
+            }
+            clear_feeds(&mut guard);
+            guard.session = session_in(provider, &account);
+            guard.playlists.loading = true;
+            account
+        };
+        let omni = self.omni.clone();
+        let state = Arc::clone(&self.state);
+        let provider_id = provider.to_owned();
+        let user_id = account.id;
+        self.runtime.spawn(async move {
+            let result = omni.user_playlists(&provider_id, &user_id).await;
+            let mut guard = state.lock();
+            if guard.session.provider != provider_id || guard.session.phase != SessionPhase::SignedIn {
+                return;
+            }
+            guard.playlists.loading = false;
+            match result {
+                Ok(playlists) => {
+                    remember_all(&mut guard, &playlists);
+                    guard.playlists = Slot { loading: false, error: String::new(), value: Some(playlists) };
+                }
+                Err(error) => {
+                    tracing::warn!(provider = %provider_id, error = &error as &dyn std::error::Error, "playlists were not read");
+                    guard.playlists.error = error.to_string();
+                }
+            }
+        });
+        tracing::info!(provider, "switched active provider");
+        true
+    }
+
+    pub(crate) fn begin_logout(&self) {
         let provider = self.state.lock().session.provider.clone();
+        self.begin_logout_provider(&provider);
+    }
+
+    pub(crate) fn begin_logout_provider(&self, provider: &str) {
+        self.cancel_login();
+        let provider = provider.to_owned();
         if provider.is_empty() {
             self.state.lock().session = signed_out();
             return;
@@ -554,19 +679,48 @@ impl OnlineHost {
             if let Err(error) = omni.logout(&provider).await {
                 tracing::warn!(provider = %provider, error = &error as &dyn std::error::Error, "platform logout failed");
             }
-            let _ = blocking(omni, {
+            let _ = blocking(omni.clone(), {
                 let provider = provider.clone();
                 move |omni| omni.forget_session(&provider).ok()
             })
             .await;
-            let mut guard = state.lock();
-            guard.session = signed_out();
-            guard.playlists = Slot::default();
-            guard.albums = Slot::default();
-            guard.radio = Slot::default();
-            guard.explore = Slot::default();
-            guard.collections.clear();
-            guard.open.clear();
+            let next_active = {
+                let mut guard = state.lock();
+                guard.accounts.remove(&provider);
+                if guard.session.provider == provider {
+                    clear_feeds(&mut guard);
+                    let fallback = omni
+                        .platforms()
+                        .into_iter()
+                        .find_map(|p| guard.accounts.get(p.id).cloned().map(|acc| (p.id.to_owned(), acc)));
+                    if let Some((next_id, next_acc)) = fallback {
+                        guard.session = session_in(&next_id, &next_acc);
+                        guard.playlists.loading = true;
+                        Some((next_id, next_acc.id))
+                    } else {
+                        guard.session = signed_out();
+                        None
+                    }
+                } else {
+                    None
+                }
+            };
+            if let Some((next_id, next_user)) = next_active {
+                let result = omni.user_playlists(&next_id, &next_user).await;
+                let mut guard = state.lock();
+                if guard.session.provider == next_id && guard.session.phase == SessionPhase::SignedIn {
+                    guard.playlists.loading = false;
+                    match result {
+                        Ok(playlists) => {
+                            remember_all(&mut guard, &playlists);
+                            guard.playlists = Slot { loading: false, error: String::new(), value: Some(playlists) };
+                        }
+                        Err(error) => {
+                            guard.playlists.error = error.to_string();
+                        }
+                    }
+                }
+            }
             tracing::info!(provider = %provider, "signed out");
         });
     }
@@ -988,6 +1142,89 @@ fn apply_page(search: &mut SearchView, page: Page<Track>, offset: u32) {
     }
     search.has_more = page.has_more;
     search.next_offset = page.next_offset;
+}
+
+fn clear_feeds(guard: &mut State) {
+    guard.playlists = Slot::default();
+    guard.albums = Slot::default();
+    guard.radio = Slot::default();
+    guard.explore = Slot::default();
+    guard.collections.clear();
+    guard.open.clear();
+}
+
+async fn match_local_track(omni: &Omni, state: &Mutex<State>, path: &Path) -> Option<Track> {
+    let key = path.to_string_lossy().into_owned();
+    if let Some(cached) = state.lock().local_matches.get(&key).cloned() {
+        return cached;
+    }
+    let query = clean_local_query(path);
+    let Some(query) = query else {
+        state.lock().local_matches.insert(key, None);
+        return None;
+    };
+    let providers = search_providers(omni, state);
+    for provider in providers {
+        let Ok(Ok(page)) = tokio::time::timeout(Duration::from_secs(10), omni.search(&provider, &query, 5, 0)).await
+        else {
+            continue;
+        };
+        let picked = page
+            .items
+            .iter()
+            .find(|t| t.cover_url.as_deref().is_some_and(|u| !u.is_empty()))
+            .or_else(|| page.items.first())
+            .cloned();
+        if let Some(track) = picked {
+            tracing::info!(%query, provider = %provider, matched = %track.title, "local track matched online");
+            state.lock().local_matches.insert(key, Some(track.clone()));
+            return Some(track);
+        }
+    }
+    state.lock().local_matches.insert(key, None);
+    None
+}
+
+fn search_providers(omni: &Omni, state: &Mutex<State>) -> Vec<String> {
+    let active = state.lock().session.provider.clone();
+    let mut order = Vec::new();
+    if !active.is_empty() {
+        order.push(active);
+    }
+    for (id, _) in omni.providers() {
+        if !order.iter().any(|existing| existing == id) {
+            order.push(id.to_owned());
+        }
+    }
+    order
+}
+
+// Extract a clean song query from a local filename, dropping bracketed tags and opaque CDN hashes.
+fn clean_local_query(path: &Path) -> Option<String> {
+    let raw = path.file_stem()?.to_string_lossy();
+    let mut out = String::with_capacity(raw.len());
+    let mut depth = 0u32;
+    for ch in raw.chars() {
+        match ch {
+            '[' | '(' | '【' | '（' => depth = depth.saturating_add(1),
+            ']' | ')' | '】' | '）' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    let cleaned = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed = cleaned.trim_matches(|c: char| c == '-' || c == '_' || c == '.').trim();
+    if trimmed.len() < 2 {
+        return None;
+    }
+    // Skip opaque hash-like CDN filenames such as "obj_wo3DlMOGwrbDjj7DisKw_57989003288_...".
+    let is_ascii_only = trimmed.is_ascii();
+    let underscore_count = trimmed.chars().filter(|&c| c == '_').count();
+    let has_space = trimmed.contains(' ');
+    if is_ascii_only && !has_space && (trimmed.len() >= 28 || underscore_count >= 3) {
+        return None;
+    }
+    Some(trimmed.to_owned())
 }
 
 async fn blocking<T: Send + 'static>(omni: Omni, job: impl FnOnce(Omni) -> T + Send + 'static) -> Result<T, ()> {

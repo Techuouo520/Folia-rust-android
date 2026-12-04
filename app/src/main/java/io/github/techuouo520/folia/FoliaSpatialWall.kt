@@ -170,6 +170,12 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
                 onFavorite={ item -> favorites=if(item.key in favorites) favorites-item.key else favorites+item.key
                     store.edit().putStringSet("favorites",favorites).apply() },
                 onDislike={ item -> hidden=hidden+item.key;store.edit().putStringSet("hidden",hidden).apply() },
+                onRename={ item ->
+                    val target = lookup.value[item.key]
+                    if (target?.kind == "song") {
+                        shell.tracks.getOrNull(target.index)?.let { FoliaApp.from(context).renamingTrack = it }
+                    }
+                },
             )
         }
     }

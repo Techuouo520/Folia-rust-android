@@ -139,18 +139,24 @@ private fun FoliaScreen(bridge: FoliaBridge, resumeEpoch: Int) {
         }
         return
     }
+    val app = FoliaApp.from(context)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val initialShell = remember(bridge) { idleShell(bridge) }
     val shell by produceState(initialValue = initialShell, bridge, lifecycle) {
         var tracks = withContext(Dispatchers.IO) { runCatching { bridge.tracks() }.getOrDefault(emptyList()) }
         var sawDone = false
+        var lastLibRev = app.libraryRevision
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (isActive) {
+                val curLibRev = app.libraryRevision
                 val next = withContext(Dispatchers.IO) {
                     runCatching {
                         val scan = bridge.scanSnapshot()
                         var loaded = tracks
-                        if (scan.phase == ScanPhase.RUNNING) {
+                        if (curLibRev != lastLibRev) {
+                            loaded = runCatching { bridge.tracks() }.getOrDefault(tracks)
+                            lastLibRev = curLibRev
+                        } else if (scan.phase == ScanPhase.RUNNING) {
                             sawDone = false
                         } else if (scan.phase == ScanPhase.DONE && !sawDone) {
                             loaded = runCatching { bridge.tracks() }.getOrDefault(tracks)
@@ -283,7 +289,7 @@ private fun idleShell(bridge: FoliaBridge): Shell {
     val playback = runCatching { bridge.status() }.getOrElse {
         PlaybackSnapshot(TransportState.IDLE, 0.0, 0.0, 1f, 0L, "", "", "", "", -1, 0, false, false, RepeatMode.OFF, 0L, false, "", "", "", null, null)
     }
-    return Shell(playback, ScanSnapshot(ScanPhase.IDLE, 0, 0, 0, 0, 0, 0, "", ""), emptyList())
+    return Shell(playback, ScanSnapshot(ScanPhase.IDLE, 0, 0, 0, 0, 0, 0, "", "", 0, 0, ""), emptyList())
 }
 
 private fun storageGranted(context: android.content.Context): Boolean {

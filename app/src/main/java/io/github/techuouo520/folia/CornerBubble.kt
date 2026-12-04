@@ -49,7 +49,7 @@ internal fun CornerBubble(
     artworkPlaceholder: (@Composable () -> Unit)? = null,
     dockWidth: Dp = CORNER_BUTTON_DIAMETER.dp, dockHeight: Dp = CORNER_BUTTON_DIAMETER.dp,
     dockGlassAlpha: Float = 1f, dockFrost: FrostBackdrop? = null, dockFrostWeight: Float = 0f,
-    dockGlyphSize: Dp? = null, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null,
+    dockGlyphSize: Dp? = null, dockGlyph: SceneGlyph = SceneGlyph.User, dockEnabled: Boolean = true, liveHeight: Boolean = false, attachedToPlayer: Boolean = false, dockMotion: CornerMotion? = null, backTurn: FloatArray? = null,
     secondaryGlyph: SceneGlyph = SceneGlyph.Back, secondaryLabel: String? = null, secondaryEnabled: Boolean = false,
     onSecondaryPressed: (Boolean)->Unit = {}, onSecondary: ()->Unit = {},
     onPressed: (Boolean)->Unit, onGeometryChanged: ()->Unit, onClick: ()->Unit, content: @Composable ()->Unit,
@@ -117,7 +117,7 @@ internal fun CornerBubble(
                 else if(artworkPlaceholder != null) artworkPlaceholder()
                 else if(right) Image(painterResource(R.drawable.salam_settings),null,Modifier.fillMaxSize(glyphFraction),colorFilter=ColorFilter.tint(ink))
                 else Canvas(Modifier.fillMaxSize(glyphFraction)) {
-                    scale(size.width/24,size.height/24,Offset.Zero) {drawSceneGlyph(SceneGlyph.User,ink)}
+                    scale(size.width/24,size.height/24,Offset.Zero) {drawSceneGlyph(dockGlyph,ink)}
                 }
             }
         }.single().measure(Constraints.fixed((dockWidth.toPx()*motion.pressScaleX).roundToInt(),(dockHeight.toPx()*motion.pressScaleY).roundToInt()))

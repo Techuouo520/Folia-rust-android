@@ -69,6 +69,9 @@ pub struct ScanSnapshot {
     pub reading_total: i32,
     pub current_file: String,
     pub error: String,
+    pub dirs_scanned: i32,
+    pub filtered_short: i32,
+    pub stage: String,
 }
 
 impl Default for ScanSnapshot {
@@ -83,6 +86,9 @@ impl Default for ScanSnapshot {
             reading_total: 0,
             current_file: String::new(),
             error: String::new(),
+            dirs_scanned: 0,
+            filtered_short: 0,
+            stage: String::new(),
         }
     }
 }
@@ -123,6 +129,7 @@ pub enum RepeatMode {
     Off,
     All,
     One,
+    Shuffle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
@@ -234,6 +241,14 @@ pub struct SessionSnapshot {
 }
 
 #[derive(Clone, Debug, uniffi::Record)]
+pub struct AccountSummary {
+    pub provider: String,
+    pub user_id: String,
+    pub nickname: String,
+    pub avatar_url: String,
+}
+
+#[derive(Clone, Debug, uniffi::Record)]
 pub struct CollectionCard {
     pub key: String,
     pub title: String,
@@ -319,7 +334,7 @@ impl FoliaBridge {
         let settings = settings::SettingsHost::open(&dirs.config)?;
         let library = library::LibraryHost::open(&dirs.data.join("library.db"))?;
         let online = online::OnlineHost::start(&dirs.cache, &dirs.config, &dirs.data)?;
-        let covers = covers::CoverHost::start(online.cover_fetcher());
+        let covers = covers::CoverHost::start(online.cover_fetcher(), online.local_cover_matcher());
         let updater = updater::UpdateHost::start(dirs.cache.clone())?;
         let playback = playback::PlaybackHost::start(
             online.audio_fetcher(),
@@ -356,8 +371,28 @@ impl FoliaBridge {
         self.library.folder()
     }
 
+    pub fn music_folders(&self) -> Result<Vec<String>, BridgeError> {
+        self.library.folders()
+    }
+
+    pub fn add_music_folder(&self, path: String) -> Result<(), BridgeError> {
+        self.library.add_folder(&path)
+    }
+
+    pub fn remove_music_folder(&self, path: String) -> Result<(), BridgeError> {
+        self.library.remove_folder(&path)
+    }
+
     pub fn start_scan(&self) -> Result<(), BridgeError> {
         self.library.start_scan()
+    }
+
+    pub fn start_scan_with(&self, scan_all: bool, min_duration_secs: i32, magic_scan: bool) -> Result<(), BridgeError> {
+        self.library.start_scan_with(scan_all, min_duration_secs, magic_scan)
+    }
+
+    pub fn cancel_scan(&self) {
+        self.library.cancel_scan();
     }
 
     pub fn scan_snapshot(&self) -> ScanSnapshot {
@@ -370,6 +405,13 @@ impl FoliaBridge {
 
     pub fn track(&self, id: i64) -> Result<Option<LibraryTrack>, BridgeError> {
         self.library.track(id)
+    }
+
+    pub fn rename_local_track(&self, id: i64, new_name: String) -> Result<LibraryTrack, BridgeError> {
+        let updated = self.library.rename_track(id, &new_name)?;
+        self.online.clear_local_match_cache();
+        self.covers.trim();
+        Ok(updated)
     }
 
     pub fn cover(&self, track_id: i64, edge: i32) -> Result<Option<CoverImage>, BridgeError> {
@@ -587,9 +629,36 @@ impl FoliaBridge {
         }
     }
 
+    pub fn signed_in_accounts(&self) -> Vec<AccountSummary> {
+        self.online
+            .signed_in_accounts()
+            .into_iter()
+            .map(|(provider, account)| AccountSummary {
+                provider,
+                user_id: account.id,
+                nickname: account.nickname,
+                avatar_url: account.avatar_url.unwrap_or_default(),
+            })
+            .collect()
+    }
+
+    pub fn switch_provider(&self, provider: String) -> bool {
+        if self.online.switch_provider(&provider) {
+            let _ = self.settings.set_online_provider(&provider);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn begin_logout(&self) -> Result<(), BridgeError> {
         self.playback.clear_queue()?;
         self.online.begin_logout();
+        Ok(())
+    }
+
+    pub fn begin_logout_provider(&self, provider: String) -> Result<(), BridgeError> {
+        self.online.begin_logout_provider(&provider);
         Ok(())
     }
 
@@ -772,6 +841,7 @@ fn repeat_mode(mode: folia_core::Repeat) -> RepeatMode {
         folia_core::Repeat::Off => RepeatMode::Off,
         folia_core::Repeat::All => RepeatMode::All,
         folia_core::Repeat::One => RepeatMode::One,
+        folia_core::Repeat::Shuffle => RepeatMode::Shuffle,
     }
 }
 
@@ -780,6 +850,7 @@ fn core_repeat(mode: RepeatMode) -> folia_core::Repeat {
         RepeatMode::Off => folia_core::Repeat::Off,
         RepeatMode::All => folia_core::Repeat::All,
         RepeatMode::One => folia_core::Repeat::One,
+        RepeatMode::Shuffle => folia_core::Repeat::Shuffle,
     }
 }
 

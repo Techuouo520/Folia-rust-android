@@ -9,6 +9,7 @@ pub enum Repeat {
     Off,
     All,
     One,
+    Shuffle,
 }
 
 /// Where the queue was started, for as long as every item is still one of those songs.
@@ -311,11 +312,21 @@ impl<T> Queue<T> {
         if finished && self.repeat == Repeat::One {
             return self.current();
         }
+        if self.repeat == Repeat::Shuffle && self.items.len() > 1 {
+            let current = self.current.unwrap_or(0);
+            let next = random_other_index(self.items.len(), current, self.revision);
+            return self.select(next);
+        }
         self.select(self.next_index()?)
     }
 
     /// Moves to the previous item, wrapping only when repeating the whole queue.
     pub fn back(&mut self) -> Option<&T> {
+        if self.repeat == Repeat::Shuffle && self.items.len() > 1 {
+            let current = self.current.unwrap_or(0);
+            let prev = random_other_index(self.items.len(), current, self.revision.wrapping_add(1));
+            return self.select(prev);
+        }
         self.select(self.previous_index()?)
     }
 
@@ -326,7 +337,7 @@ impl<T> Queue<T> {
         }
         let current = self.current?;
         match self.repeat {
-            Repeat::All => Some((current + 1) % self.items.len()),
+            Repeat::All | Repeat::Shuffle => Some((current + 1) % self.items.len()),
             _ => (current + 1 < self.items.len()).then_some(current + 1),
         }
     }
@@ -334,9 +345,22 @@ impl<T> Queue<T> {
     /// The item a skip back would play, wrapping only when repeating the whole queue.
     pub fn previous_index(&self) -> Option<usize> {
         match (self.current?, self.repeat) {
-            (0, Repeat::All) => self.items.len().checked_sub(1),
+            (0, Repeat::All | Repeat::Shuffle) => self.items.len().checked_sub(1),
             (0, _) => None,
             (current, _) => Some(current - 1),
         }
     }
+}
+
+fn random_other_index(len: usize, current: usize, salt: u64) -> usize {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0u64, |d| d.as_nanos() as u64);
+    let mut x = nanos ^ salt.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (current as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^= x >> 31;
+    let pick = (x as usize) % (len - 1);
+    if pick >= current { pick + 1 } else { pick }
 }

@@ -1,6 +1,8 @@
 package io.github.techuouo520.folia
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -173,6 +175,25 @@ internal fun MusicBarBubble(
             runCatching { bridge.platforms().associate { it.id to it.shortName } }.getOrDefault(emptyMap())
         }
     }
+    val qualityId by produceState("", bridge, playback.provider, playback.trackId, playback.onlineId) {
+        value = withContext(Dispatchers.IO) { runCatching { bridge.audioQuality() }.getOrDefault("") }
+    }
+    val trackBadge = remember(playback.provider, playback.path, providerNames, qualityId) {
+        if (playback.provider.isBlank()) {
+            val ext = playback.path.substringAfterLast('.', "").uppercase().takeIf { it.length in 2..5 } ?: "AUDIO"
+            ext to "本地音乐"
+        } else {
+            val qualityLabel = when (qualityId) {
+                "hires" -> "Hi-Res"
+                "lossless" -> "无损"
+                "ultra" -> "超高品质"
+                "high" -> "高品质"
+                "standard" -> "标准"
+                else -> "在线"
+            }
+            qualityLabel to (providerNames[playback.provider] ?: playback.provider)
+        }
+    }
     val issueText = when (playback.issue) {
         PlaybackIssue.SUBSCRIPTION_REQUIRED -> bridge.t("status.songSubscriptionRequired")
             .replace("{{provider}}", providerNames[playback.provider] ?: playback.provider)
@@ -242,9 +263,13 @@ internal fun MusicBarBubble(
                     onExpanded(true)
                 }
             }
+            val inLyricsPage = (lyrics.entry?.openRequested == true) || (navigation?.lyricsRequested == true)
             BubblePlayerPanel(
                 playback, cover, motion, frame, opened, lyrics, fusion, coverFrost, canFold = !lyricsHeld && !reflowing,
                 queueOpen = queueOpen,
+                inLyricsPage = inLyricsPage,
+                qualityTag = trackBadge.first,
+                sourceTag = trackBadge.second,
                 onToggleQueue = { interaction++; queueOpen = !queueOpen },
                 onFold = { if (!lyricsHeld && !reflowing) { queueOpen = false; onExpanded(false) } },
                 onPrevious = { interaction++; action { bridge.previous() } },
@@ -295,7 +320,7 @@ private fun RecordSleeve() {
 @Composable
 private fun BubblePlayerPanel(
     playback: PlaybackSnapshot, cover: ImageBitmap?, motion: CornerMotion, frame: State<Int>, enabled: Boolean, lyrics: BubbleLyricsState, fusion: State<Float>, coverFrost: FrostBackdrop, canFold: Boolean,
-    queueOpen: Boolean, onToggleQueue: () -> Unit,
+    queueOpen: Boolean, inLyricsPage: Boolean, qualityTag: String, sourceTag: String, onToggleQueue: () -> Unit,
     onFold: () -> Unit, onPrevious: () -> Unit, onToggle: () -> Unit, onNext: () -> Unit, modifier: Modifier,
     lyricsLabel: String, previewText: String, hasIssue: Boolean,
 ) {
@@ -357,16 +382,69 @@ private fun BubblePlayerPanel(
             }
         }
         HandedTransportRow(motion, frame, fusion, preview = { clip ->
-            Text(previewText, clip
-                    .heightIn(min = 48.dp)
-                    .onGloballyPositioned { lyrics.previewBounds = it.boundsInRoot() }
-                    .clickable(enabled = enabled && hasTrack && fusion.value < .5f, role = Role.Button, onClickLabel = lyricsLabel) { lyrics.open() }
-                    .drawWithContent {
-                        lyrics.preview.record { this@drawWithContent.drawContent() }
-                        drawLayer(lyrics.preview)
-                    }.wrapContentHeight(),
-                color = if (hasIssue) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            val showMeta = inLyricsPage && !hasIssue && hasTrack
+            val metaProgress by animateFloatAsState(
+                targetValue = if (showMeta) 1f else 0f,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f),
+                label = "lyricsSlotCrossfade",
+            )
+            Box(
+                clip.heightIn(min = 48.dp)
+                    .onGloballyPositioned { lyrics.previewBounds = it.boundsInRoot() },
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                // Keep the lyric preview layer mounted so returning from lyrics animates smoothly without delay.
+                Text(
+                    previewText,
+                    Modifier.fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = (1f - metaProgress).coerceIn(0f, 1f)
+                            translationY = -8.dp.toPx() * metaProgress
+                        }
+                        .clickable(enabled = enabled && hasTrack && !showMeta && fusion.value < .5f, role = Role.Button, onClickLabel = lyricsLabel) { lyrics.open() }
+                        .drawWithContent {
+                            lyrics.preview.record { this@drawWithContent.drawContent() }
+                            drawLayer(lyrics.preview)
+                        }
+                        .wrapContentHeight(),
+                    color = if (hasIssue) colors.error else colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (metaProgress > 0.01f) {
+                    Row(
+                        Modifier.graphicsLayer {
+                            alpha = metaProgress.coerceIn(0f, 1f)
+                            translationY = 8.dp.toPx() * (1f - metaProgress)
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier.clip(RoundedCornerShape(6.dp))
+                                .background(colors.primary.copy(alpha = 0.12f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                qualityTag,
+                                color = colors.primary,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                        Text(
+                            sourceTag,
+                            color = colors.onSurfaceVariant.copy(alpha = 0.78f),
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }) {
             PlayerTransport(R.drawable.salam_transport_previous_icon, "上一首", enabled && playback.hasPrevious,
                 onPrevious, Modifier.weight(1f).height(48.dp), direction = -1, compactWeight = 1f,

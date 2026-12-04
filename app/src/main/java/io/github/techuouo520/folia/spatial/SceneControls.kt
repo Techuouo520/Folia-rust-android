@@ -27,7 +27,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal enum class SceneGlyph { Back, Open, Play, Retry, Locate, Rhine, Map, Next, Star, Dislike, Close, Check, Settings, User, Logout }
+internal enum class SceneGlyph { Back, Open, Play, Retry, Locate, Rhine, Map, Next, Star, Dislike, Close, Check, Settings, User, Logout, Music, Folder, Edit }
 @Composable
 internal fun sceneInk(dark: Boolean) = MaterialTheme.colorScheme.onSurface
 
@@ -94,6 +94,16 @@ internal fun DrawScope.drawSceneGlyph(glyph: SceneGlyph, ink: Color) {
         SceneGlyph.Map -> {drawRoundRect(ink,Offset(4f,4f),Size(16f,16f),CornerRadius(2f),style=Stroke(1.6f));line(11f,4f,11f,20f);line(4f,13f,11f,13f);line(11f,10f,20f,10f)}
         SceneGlyph.Star -> path(12f,3f,15f,9f,21f,10f,16.5f,14.5f,17.5f,21f,12f,18f,6.5f,21f,7.5f,14.5f,3f,10f,9f,9f,12f,3f)
         SceneGlyph.Dislike -> {path(6f,9f,6f,5f,18f,5f,18f,17f,14f,17f,14f,21f,6f,13f);line(3f,4f,21f,22f)}
+        SceneGlyph.Music -> {
+            path(9f,17f,9f,6f,20f,4f,20f,15f)
+            drawCircle(ink,2.6f,Offset(6.5f,17.5f),style=Stroke(1.8f))
+            drawCircle(ink,2.6f,Offset(17.5f,15.5f),style=Stroke(1.8f))
+        }
+        SceneGlyph.Folder -> path(3f,7f,3f,19f,21f,19f,21f,9f,12f,9f,10f,6f,3f,6f,3f,7f)
+        SceneGlyph.Edit -> {
+            path(4f,20f,8.5f,19f,19.5f,8f,16f,4.5f,5f,15.5f,4f,20f)
+            line(13.5f,7f,17f,10.5f)
+        }
     }
 }
 
