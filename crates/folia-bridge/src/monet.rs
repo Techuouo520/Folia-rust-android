@@ -17,9 +17,14 @@ use ndk::native_window::NativeWindow;
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle};
 use std::{
     cell::RefCell,
-    sync::{Arc, Once},
+    sync::{
+        Arc, Once,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+static PREFER_GLES_LYRICS: AtomicBool = AtomicBool::new(false);
 
 pub(crate) struct Input {
     pub token: u64,
@@ -191,6 +196,7 @@ struct Poster {
     mobile_insets: [f32; 4],
     retry_cover: Option<Instant>,
     presented: Option<(u64, usize, u64, u32, u32, u32, bool, bool)>,
+    first_frame_logged: bool,
     events: Vec<(Event, Point)>,
 }
 thread_local! {
@@ -199,26 +205,48 @@ thread_local! {
 }
 
 impl Poster {
-    async fn new(window: Window, width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
-        let backends = wgpu::Backends::VULKAN;
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
-        let (surface, adapter) = match instance.create_surface(window) {
-            Ok(surface) => match instance
-                .request_adapter(&wgpu::RequestAdapterOptions {
-                    compatible_surface: Some(&surface),
-                    ..Default::default()
-                })
-                .await
-            {
-                Ok(adapter) => (surface, adapter),
-                Err(err) => return Err(Box::new(err)),
-            },
-            Err(err) => return Err(Box::new(err)),
+    async fn new(window: NativeWindow, width: u32, height: u32) -> Result<Self, Box<dyn std::error::Error>> {
+        let prefer_gl = PREFER_GLES_LYRICS.load(Ordering::Relaxed);
+        let order = if prefer_gl {
+            [wgpu::Backends::GL, wgpu::Backends::VULKAN]
+        } else {
+            [wgpu::Backends::VULKAN, wgpu::Backends::GL]
         };
+        let mut last_err: Option<Box<dyn std::error::Error>> = None;
+        let mut chosen: Option<(wgpu::Surface<'static>, wgpu::Adapter)> = None;
+        for backends in order {
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends, ..Default::default() });
+            match instance.create_surface(Window(window.clone())) {
+                Ok(surface) => {
+                    match instance
+                        .request_adapter(&wgpu::RequestAdapterOptions {
+                            compatible_surface: Some(&surface),
+                            ..Default::default()
+                        })
+                        .await
+                    {
+                        Ok(adapter) => {
+                            chosen = Some((surface, adapter));
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::warn!(?backends, %err, "wgpu adapter unavailable, trying fallback");
+                            last_err = Some(Box::new(err));
+                        }
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(?backends, %err, "wgpu surface creation failed, trying fallback");
+                    last_err = Some(Box::new(err));
+                }
+            }
+        }
+        let (surface, adapter) = chosen.ok_or_else(|| last_err.unwrap_or_else(|| "no wgpu adapter".into()))?;
+        let info = adapter.get_info();
         let limits = wgpu::Limits::downlevel_defaults()
             .using_resolution(adapter.limits())
             .using_alignment(adapter.limits());
-        tracing::info!(adapter = %adapter.get_info().name, width, height, "wgpu adapter selected");
+        tracing::info!(adapter = %info.name, backend = ?info.backend, width, height, "wgpu adapter selected");
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })
             .await?;
@@ -270,6 +298,7 @@ impl Poster {
             mobile_insets: [0.; 4],
             retry_cover: None,
             presented: None,
+            first_frame_logged: false,
             events: Vec::new(),
         })
     }
@@ -418,6 +447,10 @@ impl Poster {
             self.config.height = physical.height;
             self.surface.configure(&self.device, &self.config);
         }
+        let log_first = !self.first_frame_logged;
+        if log_first {
+            tracing::info!("monet first frame acquiring surface texture");
+        }
         let output = match self.surface.get_current_texture() {
             Ok(frame) => frame,
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
@@ -451,6 +484,9 @@ impl Poster {
         });
         let pass = iced_widget::shader::Program::draw(&atmosphere, &(), mouse::Cursor::Unavailable, bounds);
         iced_wgpu::primitive::Renderer::draw_primitive(&mut self.renderer, bounds, pass);
+        if log_first {
+            tracing::info!("monet first frame presenting");
+        }
         self.renderer.present(
             Some(folia_visualizer::color(theme.background, 1.)),
             self.config.format,
@@ -458,6 +494,10 @@ impl Poster {
             &viewport,
         );
         output.present();
+        if log_first {
+            self.first_frame_logged = true;
+            tracing::info!("monet first frame presented");
+        }
         self.presented = Some(key);
         if let Some(x) = self.pending_offset {
             self.tuning.set_number(monet::manifest(), "portraitOffsetX", x);
@@ -584,6 +624,10 @@ impl FoliaBridge {
         });
     }
 
+    pub fn set_prefer_gles_lyrics(&self, prefer: bool) {
+        PREFER_GLES_LYRICS.store(prefer, Ordering::Relaxed);
+    }
+
     pub fn install_nebbia_strokes(&self, bytes: Vec<u8>) {
         if let Err(error) = nebbia::install_strokes_bytes(&bytes) {
             tracing::warn!(%error, "could not install nebbia strokes");
@@ -674,7 +718,7 @@ pub extern "system" fn Java_io_github_techuouo520_folia_MonetView_attach(
         .build()
         .ok()
         .and_then(|rt| {
-            rt.block_on(Poster::new(Window(window), w, h)).map_err(|e| tracing::error!(%e, "Monet surface")).ok()
+            rt.block_on(Poster::new(window, w, h)).map_err(|e| tracing::error!(%e, "Monet surface")).ok()
         });
     let ready = poster.is_some();
     POSTER.set(poster);

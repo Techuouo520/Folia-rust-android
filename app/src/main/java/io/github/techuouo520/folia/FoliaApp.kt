@@ -53,6 +53,7 @@ class FoliaApp : Application() {
         displaySettings=DisplaySettings(this)
         AndroidContext.nativeInit(this)
         bridge = FoliaBridge.initialize(filesDir.absolutePath, cacheDir.absolutePath)
+        bridge.setPreferGlesLyrics(CrashReporter.shouldPreferGlesLyrics(this))
         CrashReporter.installJvmCrashHandler(this)
         CrashReporter.checkPendingNativeCrash(this)
         homeTab = runCatching { bridge.homeTab() }.getOrDefault("playlists")

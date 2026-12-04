@@ -876,15 +876,31 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
     }
     private fun openWindow(floating:Boolean):Boolean {
         val bits = if (floating) 16 else 8
-        var attributes:IntArray? = intArrayOf(EGL14.EGL_RED_SIZE, bits, EGL14.EGL_GREEN_SIZE, bits, EGL14.EGL_BLUE_SIZE, bits, EGL14.EGL_ALPHA_SIZE, bits, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, 0x3339, if (floating) 0x333B else 0x333A, EGL14.EGL_NONE)
-        // Do not pass EXT attributes to SDR drivers that do not advertise them.
-        if (!floating) attributes = intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_NONE)
+        val candidates = if (floating) {
+            listOf(
+                intArrayOf(EGL14.EGL_RED_SIZE, bits, EGL14.EGL_GREEN_SIZE, bits, EGL14.EGL_BLUE_SIZE, bits, EGL14.EGL_ALPHA_SIZE, bits, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, 0x3339, 0x333B, EGL14.EGL_NONE)
+            )
+        } else {
+            // Try ES3 bit first, then ES2 bit (still creates ES3 context) and depthless fallback for strict drivers.
+            listOf(
+                intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_RENDERABLE_TYPE, 0x40, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_NONE),
+                intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_DEPTH_SIZE, 16, EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_NONE),
+                intArrayOf(EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8, EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT, EGL14.EGL_NONE),
+            )
+        }
         val configs = arrayOfNulls<EGLConfig?>(1)
         val count = IntArray(1)
-        if (!EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) || count[0] == 0) return false
-        eglContext = EGL14.eglCreateContext(display, configs[0], EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
+        var picked: EGLConfig? = null
+        for (attributes in candidates) {
+            if (EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0 && configs[0] != null) {
+                picked = configs[0]
+                break
+            }
+        }
+        if (picked == null) return false
+        eglContext = EGL14.eglCreateContext(display, picked, EGL14.EGL_NO_CONTEXT, intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE), 0)
         if (eglContext === EGL14.EGL_NO_CONTEXT) return false
-        eglSurface = EGL14.eglCreateWindowSurface(display, configs[0], surface, if (floating) intArrayOf(0x309D, 0x3350, EGL14.EGL_NONE) else intArrayOf(EGL14.EGL_NONE), 0)
+        eglSurface = EGL14.eglCreateWindowSurface(display, picked, surface, if (floating) intArrayOf(0x309D, 0x3350, EGL14.EGL_NONE) else intArrayOf(EGL14.EGL_NONE), 0)
         var ready = eglSurface !== EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(display, eglSurface, eglSurface, eglContext)
         if (ready && floating)
         {
@@ -906,7 +922,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
             }
         }
         if (ready) {
-            windowConfig = configs[0]
+            windowConfig = picked
             return true
         }
         EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
@@ -1596,7 +1612,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
         if (status == GLES30.GL_TIMEOUT_EXPIRED)
         {
             if (System.nanoTime() - started > 10_000_000_000L) {
-                fail()
+                fail(IllegalStateException("Daily warm fence timeout"))
                 return
             }
             // Preparation only: yield the worker instead of blocking CPU or interactive frames.
@@ -1604,7 +1620,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
             return
         }
         if (status == GLES30.GL_WAIT_FAILED) {
-            fail()
+            fail(IllegalStateException("Daily warm fence wait failed: glError=${GLES30.glGetError()}"))
             return
         }
         GLES30.glDeleteSync(gpuFence)
@@ -1855,6 +1871,11 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
     }
     private fun fail(failure:Throwable?) {
         android.util.Log.e("DailySpatial", "Renderer failed", failure)
+        runCatching {
+            val app = context?.applicationContext as? io.github.techuouo520.folia.FoliaApp
+            val detail = failure?.let { android.util.Log.getStackTraceString(it) } ?: "unknown renderer failure"
+            app?.bridge?.recordCrash("DailySpatialRenderer failed:\n$detail")
+        }
         fail()
     }
     private fun fail() {

@@ -49,6 +49,16 @@ internal object CrashReporter {
     private const val PREFS = "crash_reporter"
     private const val KEY_LAST_EXIT_TS = "last_exit_ts"
     private const val KEY_JVM_HANDLED_TS = "jvm_handled_ts"
+    private const val KEY_PREFER_GLES_LYRICS = "prefer_gles_lyrics"
+
+    fun shouldPreferGlesLyrics(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (prefs.contains(KEY_PREFER_GLES_LYRICS)) {
+            return prefs.getBoolean(KEY_PREFER_GLES_LYRICS, false)
+        }
+        // MediaTek Dimensity 9000 (mt6983 / Mali-G710) Vulkan driver SIGSEGVs on first wgpu frame.
+        return Build.HARDWARE.equals("mt6983", ignoreCase = true)
+    }
 
     fun isCrashProcess(context: Context): Boolean {
         val name = if (Build.VERSION.SDK_INT >= 28) {
@@ -113,6 +123,13 @@ internal object CrashReporter {
                 else -> "进程异常退出 (reason=${latest.reason}, status=${latest.status})"
             }
             val traceText = extractExitTrace(latest)
+            val recentLog = readRecentDiagnostics(app, 30)
+            if (latest.reason == ApplicationExitInfo.REASON_CRASH_NATIVE &&
+                (recentLog.contains("wgpu engine") || recentLog.contains("wgpu surface") || traceText.contains("mali", ignoreCase = true))
+            ) {
+                prefs.edit().putBoolean(KEY_PREFER_GLES_LYRICS, true).apply()
+                runCatching { app.bridge.setPreferGlesLyrics(true) }
+            }
             val summary = buildString {
                 appendLine("reason=$reasonLabel")
                 appendLine("process=${latest.processName} pid=${latest.pid}")
@@ -159,8 +176,8 @@ internal object CrashReporter {
         if (nonText < sample.size / 8) {
             return bytes.toString(Charsets.UTF_8).lines().take(80).joinToString("\n")
         }
-        // Android 12+ native tombstones are protobuf; extract readable strings (signals, .so libs, symbols).
-        val tokens = ArrayList<String>(120)
+        // Android 12+ native tombstones are protobuf; prioritize non-idle crash frames over parked threads.
+        val tokens = ArrayList<String>(240)
         val cur = StringBuilder()
         for (b in bytes) {
             val c = b.toInt() and 0xFF
@@ -176,15 +193,20 @@ internal object CrashReporter {
                 cur.setLength(0)
             }
         }
-        val filtered = tokens.distinct().filter { s ->
-            s.contains(".so") || s.contains("SIG") || s.contains("folia") ||
-                s.contains("vulkan") || s.contains("mali") || s.contains("adreno") ||
-                s.contains("wgpu") || s.contains("aaudio") || s.contains("skia") ||
-                s.contains("abort") || s.contains("fault") || s.contains("backtrace") ||
-                s.contains("Folia") || s.contains("jni") || s.contains("Thread") ||
-                s.startsWith("/")
+        val noise = listOf("ParkWithOwner", "pthread_cond_wait", "nativePollOnce", "sigwait64",
+            "ProfileSaver", "ThreadPoolExecutor", "TimedWait", "Monitor::Wait", "CommonPool",
+            "egl_cache_t", "SignalCatcher", "CreateCallback")
+        val interesting = tokens.distinct().filter { s ->
+            noise.none { s.contains(it) } && (
+                s.contains("SIG") || s.contains("Folia Monet") || s.contains("libfolia_bridge") ||
+                    s.contains("libGLES_mali") || s.contains("vulkan") || s.contains("mali") ||
+                    s.contains("adreno") || s.contains("wgpu") || s.contains("aaudio") ||
+                    s.contains("skia") || s.contains("abort") || s.contains("fault") ||
+                    s.contains("iced") || s.contains("monet") || s.contains("nebbia") ||
+                    s.contains(".so")
+                )
         }.take(60)
-        val chosen = if (filtered.isNotEmpty()) filtered else tokens.distinct().take(40)
+        val chosen = if (interesting.isNotEmpty()) interesting else tokens.distinct().take(40)
         return chosen.joinToString("\n")
     }
 
