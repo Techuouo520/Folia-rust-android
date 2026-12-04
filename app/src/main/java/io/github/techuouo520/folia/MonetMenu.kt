@@ -7,17 +7,26 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
@@ -34,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -273,75 +283,134 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
             CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
                 val isNebbia = settings.style == "nebbia"
                 val nebbia = settings.nebbia
-                LyricsStylePicker(isNebbia = isNebbia) {
-                    settings.updateStyle(if (it) "nebbia" else "monet")
-                }
-                Spacer(Modifier.height(6.dp))
-                if (isNebbia) {
-                    NebbiaSlider("歌词字号", "${(nebbia.fontScale * 100).roundToInt()}%",
-                        nebbia.fontScale, 0.7f..1.4f) {
-                        settings.updateNebbia(nebbia.copy(fontScale = (it * 20).roundToInt() / 20f))
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LyricsStylePicker(isNebbia = isNebbia) {
+                        settings.updateStyle(if (it) "nebbia" else "monet")
                     }
-                    NebbiaSlider("笔触粗细", "${(nebbia.strokeWidth * 100).roundToInt()}",
-                        nebbia.strokeWidth, 0.04f..0.16f) {
-                        settings.updateNebbia(nebbia.copy(strokeWidth = (it * 200).roundToInt() / 200f))
-                    }
-                    NebbiaSlider("书写速度", "${"%.1fx".format(java.util.Locale.US, nebbia.writeSpeed)}",
-                        nebbia.writeSpeed, 0.4f..2.2f) {
-                        settings.updateNebbia(nebbia.copy(writeSpeed = (it * 10).roundToInt() / 10f))
-                    }
-                    NebbiaSlider("雾气浓度", "${(nebbia.mist * 100).roundToInt()}%",
-                        nebbia.mist, 0.25f..1.0f) {
-                        settings.updateNebbia(nebbia.copy(mist = (it * 20).roundToInt() / 20f))
-                    }
-                    NebbiaSlider("车速", "${"%.1fx".format(java.util.Locale.US, nebbia.busSpeed)}",
-                        nebbia.busSpeed, 0.0f..2.5f) {
-                        settings.updateNebbia(nebbia.copy(busSpeed = (it * 10).roundToInt() / 10f))
-                    }
-                    NebbiaSlider("霓虹亮度", "${(nebbia.neon * 100).roundToInt()}%",
-                        nebbia.neon, 0.0f..2.0f) {
-                        settings.updateNebbia(nebbia.copy(neon = (it * 10).roundToInt() / 10f))
-                    }
-                    NebbiaSlider("雨滴密度", "${(nebbia.rainHit * 100).roundToInt()}%",
-                        nebbia.rainHit, 0.0f..2.5f) {
-                        settings.updateNebbia(nebbia.copy(rainHit = (it * 10).roundToInt() / 10f))
-                    }
-                    NebbiaSlider("重雾时长", "${"%.1fs".format(java.util.Locale.US, nebbia.refog)}",
-                        nebbia.refog, 1.0f..10.0f) {
-                        settings.updateNebbia(nebbia.copy(refog = (it * 2).roundToInt() / 2f))
-                    }
-                    MonetSwitch("手指擦除", nebbia.fingerWipe) {
-                        settings.updateNebbia(nebbia.copy(fingerWipe = it))
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(onClick = { settings.updateNebbia(settings.nebbiaDefaults) }) { Text("恢复默认") }
-                        TextButton(onClick = { open = false }) { Text("完成") }
-                    }
-                } else {
-                    MonetSwitch("显示肖像拖动柄", options.showHanger) { settings.update(options.copy(showHanger = it)) }
-                    MonetSwitch("显示音频频谱", options.showSpectrum) { settings.update(options.copy(showSpectrum = it)) }
-                    if (options.showSpectrum) MonetChoice("频谱样式", "柱状", "曲线", options.lineSpectrum) {
-                        settings.update(options.copy(lineSpectrum = it))
-                    }
-                    NebbiaSlider("歌词字号", "${(options.fontScale * 100).roundToInt()}%",
-                        options.fontScale, .7f..1.5f) {
-                        settings.update(options.copy(fontScale = (it * 20).roundToInt() / 20f))
-                    }
-                    MonetSwitch("关键词着色", options.keywordColoring) { settings.update(options.copy(keywordColoring = it)) }
-                    MonetChoice("宽屏肖像", "方形", "长方形", !options.squarePortrait) { settings.update(options.copy(squarePortrait = !it)) }
-                    if (options.portraitPath.isNotEmpty()) MonetChoice("肖像来源", "专辑封面", "自选图片", options.useCustom) {
-                        settings.update(options.copy(useCustom = it))
-                    }
-                    Row {
-                        TextButton(enabled = !importing, onClick = { picker.launch("image/*") }) { Text(if (importing) "正在读取图片…" else "选择肖像图片") }
-                        if (options.portraitPath.isNotEmpty()) TextButton(enabled = !importing, onClick = {
-                            settings.update(options.copy(portraitPath = "", useCustom = false))
-                        }) { Text("清除图片") }
-                    }
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        TextButton(enabled = !importing, onClick = { settings.update(settings.defaults) }) { Text("恢复默认") }
-                        TextButton(onClick = { open = false }) { Text("完成") }
+                    if (isNebbia) {
+                        LyricsCardGroup("手写与雾气") {
+                            LyricsSlider("歌词字号", "${(nebbia.fontScale * 100).roundToInt()}%",
+                                nebbia.fontScale, 0.7f..1.4f) {
+                                settings.updateNebbia(nebbia.copy(fontScale = (it * 20).roundToInt() / 20f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("笔触粗细", "${(nebbia.strokeWidth * 100).roundToInt()}",
+                                nebbia.strokeWidth, 0.04f..0.16f) {
+                                settings.updateNebbia(nebbia.copy(strokeWidth = (it * 200).roundToInt() / 200f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("书写速度", "${"%.1fx".format(java.util.Locale.US, nebbia.writeSpeed)}",
+                                nebbia.writeSpeed, 0.4f..2.2f) {
+                                settings.updateNebbia(nebbia.copy(writeSpeed = (it * 10).roundToInt() / 10f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("雾气浓度", "${(nebbia.mist * 100).roundToInt()}%",
+                                nebbia.mist, 0.25f..1.0f) {
+                                settings.updateNebbia(nebbia.copy(mist = (it * 20).roundToInt() / 20f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("重雾时长", "${"%.1fs".format(java.util.Locale.US, nebbia.refog)}",
+                                nebbia.refog, 1.0f..10.0f) {
+                                settings.updateNebbia(nebbia.copy(refog = (it * 2).roundToInt() / 2f))
+                            }
+                            LyricsDivider()
+                            MonetSwitch("手指擦除", nebbia.fingerWipe) {
+                                settings.updateNebbia(nebbia.copy(fingerWipe = it))
+                            }
+                        }
+                        LyricsCardGroup("雨夜窗景") {
+                            LyricsSlider("车速", "${"%.1fx".format(java.util.Locale.US, nebbia.busSpeed)}",
+                                nebbia.busSpeed, 0.0f..2.5f) {
+                                settings.updateNebbia(nebbia.copy(busSpeed = (it * 10).roundToInt() / 10f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("霓虹亮度", "${(nebbia.neon * 100).roundToInt()}%",
+                                nebbia.neon, 0.0f..2.0f) {
+                                settings.updateNebbia(nebbia.copy(neon = (it * 10).roundToInt() / 10f))
+                            }
+                            LyricsDivider()
+                            LyricsSlider("雨滴密度", "${(nebbia.rainHit * 100).roundToInt()}%",
+                                nebbia.rainHit, 0.0f..2.5f) {
+                                settings.updateNebbia(nebbia.copy(rainHit = (it * 10).roundToInt() / 10f))
+                            }
+                        }
+                        LyricsFooterActions(
+                            resetEnabled = true,
+                            onReset = { settings.updateNebbia(settings.nebbiaDefaults) },
+                            onDone = { open = false },
+                        )
+                    } else {
+                        LyricsCardGroup("排版与频谱") {
+                            LyricsSlider("歌词字号", "${(options.fontScale * 100).roundToInt()}%",
+                                options.fontScale, .7f..1.5f) {
+                                settings.update(options.copy(fontScale = (it * 20).roundToInt() / 20f))
+                            }
+                            LyricsDivider()
+                            MonetSwitch("关键词着色", options.keywordColoring) {
+                                settings.update(options.copy(keywordColoring = it))
+                            }
+                            LyricsDivider()
+                            MonetSwitch("显示音频频谱", options.showSpectrum) {
+                                settings.update(options.copy(showSpectrum = it))
+                            }
+                            AnimatedVisibility(
+                                visible = options.showSpectrum,
+                                enter = expandVertically(tween(120, easing = FastOutSlowInEasing)) + fadeIn(tween(100)),
+                                exit = shrinkVertically(tween(100, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+                            ) {
+                                Column {
+                                    LyricsDivider()
+                                    LyricsSegmentedRow("频谱样式", "柱状", "曲线", options.lineSpectrum) {
+                                        settings.update(options.copy(lineSpectrum = it))
+                                    }
+                                }
+                            }
+                        }
+                        LyricsCardGroup("宽屏肖像") {
+                            MonetSwitch("显示肖像拖动柄", options.showHanger) {
+                                settings.update(options.copy(showHanger = it))
+                            }
+                            LyricsDivider()
+                            LyricsSegmentedRow("肖像比例", "方形", "长方形", !options.squarePortrait) {
+                                settings.update(options.copy(squarePortrait = !it))
+                            }
+                            if (options.portraitPath.isNotEmpty()) {
+                                LyricsDivider()
+                                LyricsSegmentedRow("肖像来源", "封面", "自选", options.useCustom) {
+                                    settings.update(options.copy(useCustom = it))
+                                }
+                            }
+                            LyricsDivider()
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                LyricsPillButton(
+                                    label = if (importing) "正在读取…" else "选择肖像图片",
+                                    primary = false,
+                                    enabled = !importing,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { picker.launch("image/*") },
+                                )
+                                if (options.portraitPath.isNotEmpty()) {
+                                    LyricsPillButton(
+                                        label = "清除图片",
+                                        primary = false,
+                                        enabled = !importing,
+                                        onClick = { settings.update(options.copy(portraitPath = "", useCustom = false)) },
+                                    )
+                                }
+                            }
+                            error?.let {
+                                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp,
+                                    modifier = Modifier.padding(bottom = 6.dp))
+                            }
+                        }
+                        LyricsFooterActions(
+                            resetEnabled = !importing,
+                            onReset = { settings.update(settings.defaults) },
+                            onDone = { open = false },
+                        )
                     }
                 }
             }
@@ -460,38 +529,193 @@ private fun StylePreviewCard(
 }
 
 @Composable
-private fun NebbiaSlider(
+private fun LyricsCardGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val ink = LocalContentColor.current
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            title,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.8.sp,
+            color = ink.copy(alpha = 0.54f),
+            modifier = Modifier.padding(start = 4.dp),
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(ink.copy(alpha = 0.05f))
+                .padding(horizontal = 14.dp, vertical = 4.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun LyricsDivider() {
+    Box(Modifier.fillMaxWidth().height(0.5.dp).background(LocalContentColor.current.copy(alpha = 0.08f)))
+}
+
+@Composable
+private fun LyricsSlider(
     label: String,
     valueText: String,
     value: Float,
     range: ClosedFloatingPointRange<Float>,
     change: (Float) -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    val ink = LocalContentColor.current
+    val accent = MaterialTheme.colorScheme.primary
+    val span = (range.endInclusive - range.start).coerceAtLeast(1e-4f)
+    val fraction = ((value - range.start) / span).coerceIn(0f, 1f)
+    var dragging by remember { mutableStateOf(false) }
+    val currentChange by rememberUpdatedState(change)
+    val thumbScale by animateFloatAsState(
+        targetValue = if (dragging) 1.18f else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "lyricsSliderThumb",
+    )
+    fun updateFromX(x: Float, width: Float, pad: Float) {
+        val usable = (width - pad * 2f).coerceAtLeast(1f)
+        val raw = ((x - pad) / usable).coerceIn(0f, 1f)
+        currentChange(range.start + raw * span)
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text(label, fontSize = 14.sp)
-            Text(valueText, fontSize = 13.sp, color = LocalContentColor.current.copy(alpha = 0.65f))
+            Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(valueText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = accent)
         }
-        Slider(value = value, onValueChange = change, valueRange = range)
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(32.dp)
+                .pointerInput(range) {
+                    detectTapGestures { offset -> updateFromX(offset.x, size.width.toFloat(), 10.dp.toPx()) }
+                }
+                .pointerInput(range) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            updateFromX(offset.x, size.width.toFloat(), 10.dp.toPx())
+                        },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onHorizontalDrag = { pointer, _ ->
+                            pointer.consume()
+                            updateFromX(pointer.position.x, size.width.toFloat(), 10.dp.toPx())
+                        },
+                    )
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val pad = 10.dp.toPx()
+                val cy = size.height / 2f
+                val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+                val thumbX = pad + trackW * fraction
+                val trackH = 5.5.dp.toPx()
+                drawLine(ink.copy(alpha = 0.14f), Offset(pad, cy), Offset(pad + trackW, cy), trackH, StrokeCap.Round)
+                drawLine(accent.copy(alpha = 0.88f), Offset(pad, cy), Offset(thumbX, cy), trackH, StrokeCap.Round)
+                val r = 8.5.dp.toPx() * thumbScale
+                drawCircle(Color.Black.copy(alpha = 0.16f), r + 1.2.dp.toPx(), Offset(thumbX, cy + 1.dp.toPx()))
+                drawCircle(Color.White, r, Offset(thumbX, cy))
+                drawCircle(accent, r * 0.44f, Offset(thumbX, cy))
+            }
+        }
     }
 }
 
 @Composable
 private fun MonetSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Switch, onValueChange = change),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .toggleable(checked, role = Role.Switch, onValueChange = change)
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         Switch(checked = checked, onCheckedChange = null)
     }
 }
 
 @Composable
-private fun MonetChoice(label: String, first: String, second: String, secondSelected: Boolean, change: (Boolean) -> Unit) {
-    Column {
-        Text(label)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = !secondSelected, onClick = { change(false) }, label = { Text(first) })
-            FilterChip(selected = secondSelected, onClick = { change(true) }, label = { Text(second) })
+private fun LyricsSegmentedRow(label: String, first: String, second: String, secondSelected: Boolean, change: (Boolean) -> Unit) {
+    val ink = LocalContentColor.current
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(ink.copy(alpha = 0.08f))
+                .padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            listOf(first to false, second to true).forEach { (text, isSecond) ->
+                val active = secondSelected == isSecond
+                val bg by animateColorAsState(
+                    if (active) accent else Color.Transparent,
+                    tween(140, easing = FastOutSlowInEasing),
+                    label = "segBg",
+                )
+                val fg by animateColorAsState(
+                    if (active) MaterialTheme.colorScheme.onPrimary else ink.copy(alpha = 0.72f),
+                    tween(140, easing = FastOutSlowInEasing),
+                    label = "segFg",
+                )
+                val src = remember(text) { MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(bg)
+                        .clickable(interactionSource = src, indication = null) { change(isSecond) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(text, fontSize = 12.sp, fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium, color = fg)
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun LyricsFooterActions(resetEnabled: Boolean, onReset: () -> Unit, onDone: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        LyricsPillButton("恢复默认", primary = false, enabled = resetEnabled, modifier = Modifier.weight(1f), onClick = onReset)
+        LyricsPillButton("完成", primary = true, enabled = true, modifier = Modifier.weight(1f), onClick = onDone)
+    }
+}
+
+@Composable
+private fun LyricsPillButton(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val ink = LocalContentColor.current
+    val bg = if (primary) MaterialTheme.colorScheme.primary else ink.copy(alpha = 0.08f)
+    val fg = if (primary) MaterialTheme.colorScheme.onPrimary else ink.copy(alpha = 0.85f)
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (enabled) bg else bg.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) fg else fg.copy(alpha = 0.45f))
     }
 }
