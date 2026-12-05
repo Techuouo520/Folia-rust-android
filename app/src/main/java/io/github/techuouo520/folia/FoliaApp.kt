@@ -31,6 +31,11 @@ class FoliaApp : Application() {
 
     internal var downloadVersion by mutableIntStateOf(0)
 
+    @Volatile
+    internal var inForeground: Boolean = true
+
+    internal var floatingLyrics: FloatingLyricsController? = null
+
     internal fun selectHomeTab(tab: String) {
         if (homeTab != tab) {
             homeTab = tab

@@ -14,6 +14,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -55,6 +56,7 @@ internal fun SettingsContents(bridge: FoliaBridge, dark: Boolean, interactive: B
 
 @Composable
 private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean) {
+    val activity = LocalContext.current as? android.app.Activity
     val app=FoliaApp.from(LocalContext.current)
     val engine=app.audioEffects
     val settings=engine.settings
@@ -120,6 +122,16 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                     DownloadManagerCard(bridge = bridge, dark = dark, active = interactive)
                 }
                 "appearance" -> WindowGroup(null,dark) {
+                    SettingsUiScaleSlider(
+                        value = app.displaySettings.uiScalePercent,
+                        dark = dark,
+                        onCommit = { pct ->
+                            if (pct != app.displaySettings.uiScalePercent) {
+                                app.displaySettings.setUiScale(pct)
+                                activity?.recreate()
+                            }
+                        },
+                    )
                     SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
                     SettingsToggle("播放条居中展开","展开时居中，收起为圆钮仍随握持贴边",app.displaySettings.centerMusicBarEnabled,dark,app.displaySettings::setCenterMusicBar)
                     SettingsToggle("点击空白处隐藏控制","歌词页轻点空白区域可手动隐藏或唤出控制栏",app.displaySettings.lyricsTapToHideEnabled,dark,app.displaySettings::setLyricsTapToHide)
@@ -138,6 +150,84 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                             dark = dark,
                             onValueChange = app.displaySettings::setLyricsAutoHideDelay,
                         )
+                    }
+                    SettingsToggle(
+                        "桌面悬浮歌词",
+                        "切到后台或其他应用时悬浮显示歌词",
+                        app.displaySettings.floatingLyricsEnabled,
+                        dark,
+                    ) { enabled ->
+                        FloatingLyricsPermission.toggleFromUi(app, app.displaySettings, enabled)
+                    }
+                    AnimatedVisibility(
+                        visible = app.displaySettings.floatingLyricsEnabled,
+                        enter = expandVertically(tween(130, easing = FastOutSlowInEasing)) + fadeIn(tween(110)),
+                        exit = shrinkVertically(tween(110, easing = FastOutSlowInEasing)) + fadeOut(tween(80)),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SettingsToggle(
+                                "悬浮歌词双行显示",
+                                "同时展示翻译或下一句预览",
+                                app.displaySettings.floatingLyricsTwoLines,
+                                dark,
+                                app.displaySettings::setFloatingLyricsTwoLinesMode,
+                            )
+                            SettingsDetentSlider(
+                                title = "悬浮歌词字号",
+                                value = app.displaySettings.floatingLyricsFontSp,
+                                min = 14,
+                                max = 28,
+                                unit = "sp",
+                                dark = dark,
+                                onValueChange = app.displaySettings::setFloatingLyricsFontSize,
+                            )
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                WindowText("悬浮歌词配色", ink, 13, FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    FloatingLyricsColors.presets.forEachIndexed { idx, (argb, name) ->
+                                        val chosen = app.displaySettings.floatingLyricsColorIndex == idx
+                                        Box(
+                                            Modifier
+                                                .size(22.dp)
+                                                .background(Color(argb), androidx.compose.foundation.shape.CircleShape)
+                                                .border(
+                                                    width = if (chosen) 2.dp else 1.dp,
+                                                    color = if (chosen) accent else ink.copy(alpha = 0.28f),
+                                                    shape = androidx.compose.foundation.shape.CircleShape,
+                                                )
+                                                .semantics { contentDescription = name; selected = chosen }
+                                                .clickable(role = Role.RadioButton) {
+                                                    app.displaySettings.setFloatingLyricsColor(idx)
+                                                },
+                                        )
+                                    }
+                                }
+                            }
+                            if (app.displaySettings.floatingLyricsLocked) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    WindowText("悬浮歌词当前已锁定", ink.copy(alpha = 0.6f), 12, FontWeight.Normal)
+                                    WindowText(
+                                        "立即解锁",
+                                        accent,
+                                        12,
+                                        FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clickable(role = Role.Button) {
+                                                app.displaySettings.setFloatingLyricsLock(false)
+                                            }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                     AppearanceChoices(app.displaySettings)
                     SettingsDropdown("界面语言",language,languages,dark,menu=="language"&&interactive,
@@ -384,6 +474,150 @@ private fun SettingsDetentSlider(
             WindowText("$min $unit", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
             WindowText("$max $unit", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
         }
+    }
+}
+
+// Release-committed UI density scale slider (75%..160%) with capsule fill and vertical handle.
+@Composable
+private fun SettingsUiScaleSlider(
+    value: Int,
+    dark: Boolean,
+    onCommit: (Int) -> Unit,
+) {
+    val minPct = 75
+    val maxPct = 160
+    val span = (maxPct - minPct).toFloat()
+    val ink = sceneInk(dark)
+    val accent = MaterialTheme.colorScheme.primary
+    val view = LocalView.current
+    var draft by remember(value) { mutableIntStateOf(value.coerceIn(minPct, maxPct)) }
+    val currentCommit by rememberUpdatedState(onCommit)
+    val fraction = ((draft - minPct) / span).coerceIn(0f, 1f)
+
+    fun hapticTick() {
+        val code = if (Build.VERSION.SDK_INT >= 34) HapticFeedbackConstants.SEGMENT_TICK
+            else HapticFeedbackConstants.CLOCK_TICK
+        view.performHapticFeedback(code)
+    }
+
+    fun percentFromX(x: Float, width: Float, pad: Float): Int {
+        val usable = (width - pad * 2f).coerceAtLeast(1f)
+        val raw = ((x - pad) / usable).coerceIn(0f, 1f)
+        val pct = (minPct + (raw * span).roundToInt()).coerceIn(minPct, maxPct)
+        // Soft snap to 100% within ±2% so finding default scale feels effortless.
+        return if (kotlin.math.abs(pct - 100) <= 2) 100 else pct
+    }
+
+    Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            WindowText("界面缩放", ink, 15, FontWeight.Medium, lineHeight = 22)
+            WindowText(
+                text = "$draft%",
+                color = if (draft == 100) ink else accent,
+                size = 20,
+                weight = FontWeight.SemiBold,
+                lineHeight = 26,
+                modifier = Modifier
+                    .semantics { contentDescription = "当前界面缩放 $draft%，轻点恢复 100%" }
+                    .clickable(enabled = draft != 100, role = Role.Button) {
+                        hapticTick()
+                        draft = 100
+                        currentCommit(100)
+                    },
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .semantics { contentDescription = "界面缩放滑块，当前 $draft%" }
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val next = percentFromX(offset.x, size.width.toFloat(), 6.dp.toPx())
+                        if (next != draft) {
+                            hapticTick()
+                            draft = next
+                        }
+                        currentCommit(next)
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { offset ->
+                            val next = percentFromX(offset.x, size.width.toFloat(), 6.dp.toPx())
+                            if (next != draft) {
+                                hapticTick()
+                                draft = next
+                            }
+                        },
+                        onDragEnd = { currentCommit(draft) },
+                        onDragCancel = { currentCommit(draft) },
+                        onHorizontalDrag = { change, _ ->
+                            change.consume()
+                            val next = percentFromX(change.position.x, size.width.toFloat(), 6.dp.toPx())
+                            if (next != draft) {
+                                if (next == 100 || next / 5 != draft / 5) hapticTick()
+                                draft = next
+                            }
+                        },
+                    )
+                },
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val pad = 6.dp.toPx()
+                val cy = size.height / 2f
+                val trackH = 12.dp.toPx()
+                val trackW = (size.width - pad * 2f).coerceAtLeast(1f)
+                val handleX = pad + trackW * fraction
+                val fillEnd = (handleX - 4.dp.toPx()).coerceAtLeast(pad)
+                // Base capsule track
+                drawLine(
+                    color = ink.copy(alpha = 0.12f),
+                    start = Offset(pad, cy),
+                    end = Offset(pad + trackW, cy),
+                    strokeWidth = trackH,
+                    cap = StrokeCap.Round,
+                )
+                // Active filled capsule
+                if (fillEnd > pad) {
+                    drawLine(
+                        color = accent,
+                        start = Offset(pad, cy),
+                        end = Offset(fillEnd, cy),
+                        strokeWidth = trackH,
+                        cap = StrokeCap.Round,
+                    )
+                }
+                // Subtle 100% reference tick
+                val defaultX = pad + trackW * ((100 - minPct) / span)
+                if (kotlin.math.abs(defaultX - handleX) > 6.dp.toPx()) {
+                    drawCircle(
+                        color = if (defaultX < fillEnd) Color.White.copy(alpha = 0.55f) else ink.copy(alpha = 0.28f),
+                        radius = 2.dp.toPx(),
+                        center = Offset(defaultX, cy),
+                    )
+                }
+                // Vertical minimalist handle matching reference style
+                drawLine(
+                    color = accent,
+                    start = Offset(handleX, cy - 12.dp.toPx()),
+                    end = Offset(handleX, cy + 12.dp.toPx()),
+                    strokeWidth = 2.4.dp.toPx(),
+                    cap = StrokeCap.Round,
+                )
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            WindowText("紧凑", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
+            WindowText("放大", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
+        }
+        Spacer(Modifier.height(4.dp))
+        WindowText("松开滑块后按新比例重新加载界面，轻点百分比可恢复 100%", ink.copy(alpha = 0.48f), 11, lineHeight = 16)
     }
 }
 

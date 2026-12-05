@@ -26,6 +26,15 @@ class PlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var mediaSession: MediaSession? = null
     private var player: FoliaPlayer? = null
+    private var floatingLyrics: FloatingLyricsController? = null
+    private val floatingReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                FloatingLyricsPermission.ACTION_UNLOCK -> floatingLyrics?.unlockFromNotification()
+                FloatingLyricsPermission.ACTION_CLOSE -> floatingLyrics?.closeFromOverlay()
+            }
+        }
+    }
     private val powerManager by lazy { getSystemService(Context.POWER_SERVICE) as android.os.PowerManager }
     private val wakeLock by lazy { powerManager
         .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK,"Folia:Playback").apply {setReferenceCounted(false)} }
@@ -55,12 +64,19 @@ class PlaybackService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        val created = FoliaPlayer(this, FoliaApp.from(this).bridge, Looper.getMainLooper())
+        val app = FoliaApp.from(this)
+        val created = FoliaPlayer(this, app.bridge, Looper.getMainLooper())
+        val overlay = FloatingLyricsController(app).also {
+            floatingLyrics = it
+            app.floatingLyrics = it
+            app.displaySettings.onFloatingLyricsChanged = { it.sync() }
+        }
         created.onSnapshot = { snapshot ->
             val ongoing = snapshot.state == io.github.techuouo520.folia.bridge.TransportState.PLAYING ||
                 (snapshot.loading && snapshot.state != io.github.techuouo520.folia.bridge.TransportState.PAUSED)
             if (ongoing && !wakeLock.isHeld) wakeLock.acquire()
             if (!ongoing && wakeLock.isHeld) wakeLock.release()
+            overlay.onSnapshot(snapshot)
         }
         player = created
         setShowNotificationForIdlePlayer(SHOW_NOTIFICATION_FOR_IDLE_PLAYER_ALWAYS)
@@ -77,12 +93,18 @@ class PlaybackService : MediaSessionService() {
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_SCREEN_ON)
         }
+        val floatingFilter = IntentFilter().apply {
+            addAction(FloatingLyricsPermission.ACTION_UNLOCK)
+            addAction(FloatingLyricsPermission.ACTION_CLOSE)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(noisy, filter, RECEIVER_NOT_EXPORTED)
             registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+            registerReceiver(floatingReceiver, floatingFilter, RECEIVER_NOT_EXPORTED)
         } else {
             registerReceiver(noisy, filter)
             registerReceiver(screenReceiver, screenFilter)
+            registerReceiver(floatingReceiver, floatingFilter)
         }
         FoliaApp.from(this).bridge.setLowPowerAudio(!powerManager.isInteractive)
         created.refresh()
@@ -95,6 +117,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        floatingLyrics?.sync()
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         // Match SalamPlayer: task dismissal pauses and checkpoints; ordinary backgrounding plays on.
@@ -111,7 +138,13 @@ class PlaybackService : MediaSessionService() {
         AudioFocus.onChanged = null
         unregisterReceiver(noisy)
         unregisterReceiver(screenReceiver)
-        FoliaApp.from(this).bridge.setLowPowerAudio(false)
+        unregisterReceiver(floatingReceiver)
+        val app = FoliaApp.from(this)
+        app.displaySettings.onFloatingLyricsChanged = null
+        if (app.floatingLyrics === floatingLyrics) app.floatingLyrics = null
+        floatingLyrics?.release()
+        floatingLyrics = null
+        app.bridge.setLowPowerAudio(false)
         mediaSession?.run {
             player.release()
             release()

@@ -287,6 +287,12 @@ internal fun BoxScope.MonetMenu(settings: MonetPreferences, dark: Boolean, frost
                     LyricsStylePicker(isNebbia = isNebbia) {
                         settings.updateStyle(if (it) "nebbia" else "monet")
                     }
+                    val app = FoliaApp.from(LocalContext.current)
+                    LyricsCardGroup("桌面歌词") {
+                        MonetSwitch("桌面悬浮歌词", app.displaySettings.floatingLyricsEnabled) { enabled ->
+                            FloatingLyricsPermission.toggleFromUi(app, app.displaySettings, enabled)
+                        }
+                    }
                     if (isNebbia) {
                         LyricsCardGroup("手写与雾气") {
                             LyricsSlider("歌词字号", "${(nebbia.fontScale * 100).roundToInt()}%",

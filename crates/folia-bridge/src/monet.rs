@@ -539,6 +539,12 @@ impl FoliaBridge {
         })
     }
 
+    pub fn current_lyrics_lines(&self) -> Vec<MonetTickerLine> {
+        let Some(input) = self.playback.monet_input() else { return Vec::new() };
+        let Some(lyrics) = input.lyrics.as_ref() else { return Vec::new() };
+        lyrics.lines.iter().map(ticker_line).collect()
+    }
+
     pub fn monet_ticker_bounds(&self) -> Vec<f32> {
         POSTER.with_borrow(|p| p.as_ref().and_then(|p| p.ticker_bounds).map_or_else(Vec::new, |b| b.to_vec()))
     }

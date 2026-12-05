@@ -62,6 +62,19 @@ class MainActivity : ComponentActivity() {
     private val resumed = mutableIntStateOf(0)
     private var controllerFuture: ListenableFuture<MediaController>? = null
 
+    override fun attachBaseContext(newBase: android.content.Context) {
+        val prefs = newBase.getSharedPreferences("display", android.content.Context.MODE_PRIVATE)
+        val pct = prefs.getInt("ui-scale-percent", 100).coerceIn(75, 160)
+        if (pct == 100) {
+            super.attachBaseContext(newBase)
+            return
+        }
+        val config = android.content.res.Configuration(newBase.resources.configuration)
+        val baseDpi = config.densityDpi.takeIf { it > 0 } ?: newBase.resources.displayMetrics.densityDpi
+        config.densityDpi = kotlin.math.round(baseDpi * (pct / 100f)).toInt().coerceAtLeast(120)
+        super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val bridge = FoliaApp.from(this).bridge
@@ -79,7 +92,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        val app = FoliaApp.from(this)
+        app.inForeground = true
+        app.floatingLyrics?.sync()
         resumed.intValue += 1
+    }
+
+    override fun onPause() {
+        super.onPause()
+        val app = FoliaApp.from(this)
+        app.inForeground = false
+        app.floatingLyrics?.sync()
     }
 
     override fun onStop() {
