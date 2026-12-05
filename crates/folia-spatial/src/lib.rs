@@ -280,7 +280,7 @@ pub unsafe extern "system" fn Java_io_github_techuouo520_folia_spatial_SpatialNa
         let slots = std::slice::from_raw_parts(b as *const i32, bind_len / 4);
         let out = std::slice::from_raw_parts_mut(c as *mut f32, out_len / 4);
         match render_policy::pack_instances_tagged(f, slots, out, density) {
-            Some((n, lift)) => (n[0] as i64) | ((n[1] as i64) << 10) | ((n[2] as i64) << 20) | lift as i64,
+            Some((n, lift)) => (n[0] as i64) | ((n[1] as i64) << 12) | ((n[2] as i64) << 24) | lift as i64,
             None => -1,
         }
     }

@@ -1374,8 +1374,8 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
         {
             packedBatches = SpatialNative.dailyPackInstances((sceneBytes)!!, (bindingBytes)!!, (instanceBytes)!!, density)
             if (packedBatches < 0 || frame[action + DailySpatialProtocol.ABI_VERSION] != DailySpatialProtocol.VERSION.toFloat()) throw IllegalStateException("Invalid daily instance buffers or protocol version")
-            liftInstance = ((packedBatches.ushr(30)) and 1023L).toInt() - 1
-            liftLevel = ((packedBatches.ushr(40)) and 3L).toInt()
+            liftInstance = ((packedBatches.ushr(36)) and 0xFFFL).toInt() - 1
+            liftLevel = ((packedBatches.ushr(48)) and 3L).toInt()
             GLES30.glBindBuffer(GLES30.GL_ARRAY_BUFFER, instanceBuffer)
             instances!!.clear()
             instances.limit(count * INSTANCE_FLOATS)
@@ -1402,7 +1402,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
             var first = 0
             for (level in 0..2)
             {
-                val batch = if (warming) count else ((batches.ushr((level * 10))) and 1023L).toInt()
+                val batch = if (warming) count else ((batches.ushr((level * 12))) and 0xFFFL).toInt()
                 if (batch == 0) continue
                 if (warming) first = 0
                 GLES30.glBindVertexArray(meshVaos[level])

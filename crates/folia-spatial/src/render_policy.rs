@@ -168,7 +168,8 @@ pub fn pack_instances_tagged(
     density: f32,
 ) -> Option<([usize; 3], u64)> {
     let count = *frame.get(16)?;
-    if !count.is_finite() || count < 0. || count > 384. || !density.is_finite() || density <= 0. {
+    let max_slots = super::daily_spatial::SLOTS;
+    if !count.is_finite() || count < 0. || count > max_slots as f32 || !density.is_finite() || density <= 0. {
         return None;
     }
     let count = count as usize;
@@ -181,7 +182,7 @@ pub fn pack_instances_tagged(
         return None;
     }
     let mut counts = [0usize; 3];
-    let mut levels = [0usize; 384];
+    let mut levels = [0usize; super::daily_spatial::SLOTS];
     for (n, slot) in levels.iter_mut().take(count).enumerate() {
         let at = 32 + n * 16;
         let span = frame[at + 3].max(frame[at + 4]) * zoom;
@@ -202,7 +203,7 @@ pub fn pack_instances_tagged(
         out[dst + 4] = bindings[b] as f32;
         out[dst + 5] = if frame[src + 7] == owner { 1. } else { 0. };
         if out[dst + 5] > 0. {
-            lifted = (((dst / 16 + 1) as u64) << 30) | ((levels[n] as u64) << 40);
+            lifted = (((dst / 16 + 1) as u64) << 36) | ((levels[n] as u64) << 48);
         }
         out[dst + 6] = frame[src];
         out[dst + 7] = bindings[b + 1] as f32 + super::daily_spatial::lyrics_chip_flag(frame, frame[src + 7]);
@@ -320,7 +321,7 @@ mod lift_batch_tests {
         let mut out = vec![0.; 48];
         let (counts, tag) = pack_instances_tagged(&f, &bindings, &mut out, 3.).unwrap();
         assert_eq!(counts.iter().sum::<usize>(), 3);
-        let slot = (((tag >> 30) & 1023) - 1) as usize;
+        let slot = (((tag >> 36) & 0xFFF) - 1) as usize;
         assert_eq!(out[slot * 16 + 5], 1.);
         assert_eq!(out[slot * 16 + 2], 900.);
         assert_eq!(out.chunks(16).filter(|v| v[5] > 0.).count(), 1);
@@ -328,6 +329,33 @@ mod lift_batch_tests {
         let (_, tag) = pack_instances_tagged(&f, &bindings, &mut out, 3.).unwrap();
         assert_eq!(tag, 0);
         assert!(out.chunks(16).all(|v| v[5] == 0.));
+    }
+    #[test]
+    fn pack_instances_supports_tablet_slot_capacity() {
+        let count = super::super::daily_spatial::SLOTS;
+        let mut f = vec![0.; super::super::daily_spatial::FLOATS];
+        let a = super::super::daily_spatial::ACTION;
+        f[16] = count as f32;
+        f[4] = 1.;
+        f[5] = 1600.;
+        f[6] = 2400.;
+        f[a + 27] = 1.;
+        f[a + 4] = (count - 1) as f32;
+        for n in 0..count {
+            let at = 32 + n * 16;
+            f[at + 3] = 120.;
+            f[at + 4] = 120.;
+            f[at + 7] = n as f32;
+            f[at + 8] = 1.;
+            f[at + 9] = 1.;
+        }
+        let bindings = vec![0; count * 5];
+        let mut out = vec![0.; count * 16];
+        let (counts, tag) = pack_instances_tagged(&f, &bindings, &mut out, 2.5).unwrap();
+        assert_eq!(counts.iter().sum::<usize>(), count);
+        let slot = (((tag >> 36) & 0xFFF) - 1) as usize;
+        assert_eq!(slot, count - 1);
+        assert_eq!(out[slot * 16 + 5], 1.);
     }
 }
 

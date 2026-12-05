@@ -465,11 +465,22 @@ pub struct Omni {
     report_gate: Arc<reporting::ReportGate>,
 }
 
+/// Builds a rustls client config backed by Mozilla's webpki roots, avoiding Android OCSP failures.
+pub fn tls_client_config() -> rustls::ClientConfig {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    let mut config = rustls::ClientConfig::builder().with_root_certificates(roots).with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    config
+}
+
 impl Omni {
     /// Registers every provider compiled in; downloads go under `cache_dir/audio`, sessions under `keyring_service`.
     pub fn new(cache_dir: PathBuf, keyring_service: String) -> Result<Self, OmniError> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls_client_config())
+            .connect_timeout(std::time::Duration::from_secs(15))
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
             .build()?;
         let covers = Arc::new(tokio::sync::Semaphore::new(COVER_DOWNLOADS));

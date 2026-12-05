@@ -38,6 +38,8 @@ pub struct Qq {
 impl Qq {
     pub fn new(http: reqwest::Client) -> Self {
         let plain = reqwest::Client::builder()
+            .tls_backend_preconfigured(crate::tls_client_config())
+            .connect_timeout(std::time::Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36")
             .build()

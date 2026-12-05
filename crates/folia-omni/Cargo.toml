@@ -10,7 +10,7 @@ license.workspace = true
 default = ["netease", "kugou", "qq", "bodian", "qishui"]
 netease = []
 kugou = []
-qq = ["dep:bytes", "dep:futures-util", "dep:rumqttc", "dep:rustls-platform-verifier", "dep:tokio-tungstenite"]
+qq = ["dep:bytes", "dep:futures-util", "dep:rumqttc", "dep:tokio-tungstenite"]
 bodian = []
 qishui = []
 
@@ -19,7 +19,7 @@ bytes = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 rumqttc = { workspace = true, optional = true }
 rustls.workspace = true
-rustls-platform-verifier = { workspace = true, optional = true }
+webpki-roots.workspace = true
 tokio-tungstenite = { workspace = true, optional = true }
 folia-core.workspace = true
 folia-lyrics.workspace = true

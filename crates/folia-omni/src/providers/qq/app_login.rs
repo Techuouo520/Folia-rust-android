@@ -8,10 +8,9 @@ use rumqttc::v5::mqttbytes::v5::{
     SubscribeProperties, SubscribeReasonCode,
 };
 use rumqttc::v5::mqttbytes::{Error as PacketError, QoS};
-use rustls_platform_verifier::BuilderVerifierExt;
 use serde_json::Value;
 use tokio_tungstenite::tungstenite::{
-    Error as SocketError, Message, client::IntoClientRequest, error::TlsError, protocol::WebSocketConfig,
+    Error as SocketError, Message, client::IntoClientRequest, protocol::WebSocketConfig,
 };
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -332,12 +331,7 @@ fn socket_error(error: SocketError) -> OmniError {
 }
 
 fn tls_config() -> Result<std::sync::Arc<rustls::ClientConfig>, OmniError> {
-    let config =
-        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(|error| socket_error(SocketError::Tls(TlsError::Rustls(Box::new(error)))))?
-            .with_platform_verifier()
-            .map_err(|error| socket_error(SocketError::Tls(TlsError::Rustls(Box::new(error)))))?
-            .with_no_client_auth();
+    let mut config = crate::tls_client_config();
+    config.alpn_protocols.clear();
     Ok(std::sync::Arc::new(config))
 }

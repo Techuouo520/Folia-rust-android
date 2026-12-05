@@ -340,6 +340,17 @@ enum FetchOutcome {
 
 async fn fetch_bounded(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<FetchOutcome, String> {
     check_https_url(url)?;
+    match fetch_bounded_once(client, url, max_bytes).await {
+        Ok(outcome) => Ok(outcome),
+        Err(err) if err.starts_with("网络请求失败:") || err.starts_with("读取更新信息失败:") => {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            fetch_bounded_once(client, url, max_bytes).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn fetch_bounded_once(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<FetchOutcome, String> {
     let mut resp = client.get(url).send().await.map_err(|err| format!("网络请求失败: {err}"))?;
     if resp.status() == reqwest::StatusCode::NOT_FOUND {
         return Ok(FetchOutcome::NotFound);
@@ -361,8 +372,9 @@ async fn fetch_bounded(client: &reqwest::Client, url: &str, max_bytes: usize) ->
 }
 
 fn build_http_client(timeout: Duration, current_version: &str) -> Result<reqwest::Client, String> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
+        .tls_backend_preconfigured(folia_omni::tls_client_config())
+        .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
         .user_agent(format!("Folia-Android/{current_version}"))
         .build()
