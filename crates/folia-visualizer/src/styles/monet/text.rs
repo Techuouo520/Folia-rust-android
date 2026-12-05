@@ -87,22 +87,27 @@ pub fn shape(text: &str, px: f32, font: Font) -> Shaped {
         let starts = line_starts(text);
         for run in buffer.layout_runs() {
             let base = starts.get(run.line_i).copied().unwrap_or(0);
+            let mut extra_x = 0.0_f32;
             for glyph in run.glyphs {
                 shaped.missing += usize::from(glyph.glyph_id == 0);
+                let start = base + glyph.start;
+                let end = base + glyph.end;
+                let fix = missing_cjk_advance(text, start, end, glyph.w, glyph.font_size);
                 shaped.glyphs.push(Glyph {
-                    start: base + glyph.start,
-                    end: base + glyph.end,
-                    x: glyph.x,
-                    width: glyph.w,
+                    start,
+                    end,
+                    x: glyph.x + extra_x,
+                    width: glyph.w + fix,
                     font: glyph.font_id,
                     id: glyph.glyph_id,
                     weight: glyph.font_weight,
                 });
+                extra_x += fix;
             }
             if run.line_i == 0 {
                 shaped.baseline = run.line_y - run.line_top - run.line_height / 2.0;
             }
-            shaped.width = shaped.width.max(run.line_w);
+            shaped.width = shaped.width.max(run.line_w + extra_x);
         }
         shaped
     })
@@ -190,6 +195,24 @@ fn line_starts(text: &str) -> Vec<usize> {
     std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1)).collect()
 }
 
+// cosmic-text 0.15's Advanced shaper drops horizontal advance to 0 on select CJK glyphs (e.g. U+80CC in NotoSansCJK).
+fn missing_cjk_advance(text: &str, start: usize, end: usize, width: f32, font_size: f32) -> f32 {
+    if width > 0.01 {
+        return 0.0;
+    }
+    let slice = text.get(start..end).unwrap_or_default();
+    let mut chars = slice.chars();
+    let Some(ch) = chars.next() else { return 0.0 };
+    if chars.next().is_some() {
+        return 0.0;
+    }
+    let cjk = matches!(
+        ch as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x2FFFF
+    );
+    if cjk { font_size } else { 0.0 }
+}
+
 /// A line rasterized off the canvas: straight-alpha RGBA at `scale` device pixels per stage pixel.
 #[derive(Debug, Clone)]
 pub struct Raster {
@@ -240,7 +263,19 @@ pub(super) fn coverage(
         buffer.set_text(system, text, &to_attributes(font), ct::Shaping::Advanced, None);
         buffer.shape_until_scroll(system, false);
         let pad = (px * 0.4 * scale).ceil();
-        let width = buffer.layout_runs().map(|run| run.line_w).fold(0.0_f32, f32::max);
+        let starts = line_starts(text);
+        let width = buffer
+            .layout_runs()
+            .map(|run| {
+                let base = starts.get(run.line_i).copied().unwrap_or(0);
+                let extra: f32 = run
+                    .glyphs
+                    .iter()
+                    .map(|g| missing_cjk_advance(text, base + g.start, base + g.end, g.w, g.font_size))
+                    .sum();
+                run.line_w + extra
+            })
+            .fold(0.0_f32, f32::max);
         let (w, h) = ((width + pad * 2.0).ceil().max(1.0) as u32, (line_height * scale).ceil().max(1.0) as u32);
         let pixels = (w as usize).checked_mul(h as usize)?;
         if pixels > 1024 * 1024 {
@@ -254,9 +289,13 @@ pub(super) fn coverage(
         }
         GLYPHS.with_borrow_mut(|(swash, order)| {
             for run in buffer.layout_runs() {
+                let base = starts.get(run.line_i).copied().unwrap_or(0);
+                let mut extra_x = 0.0_f32;
                 for glyph in run.glyphs {
                     missing += usize::from(glyph.glyph_id == 0);
-                    let mut physical = glyph.physical((pad, run.line_y), 1.0);
+                    let fix = missing_cjk_advance(text, base + glyph.start, base + glyph.end, glyph.w, glyph.font_size);
+                    let mut physical = glyph.physical((pad + extra_x, run.line_y), 1.0);
+                    extra_x += fix;
                     if synthetic.is_some_and(|ids| ids.contains(&glyph.font_id)) {
                         physical.cache_key.flags |= ct::CacheKeyFlags::FAKE_ITALIC;
                     }

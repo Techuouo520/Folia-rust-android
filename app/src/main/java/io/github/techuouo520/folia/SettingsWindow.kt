@@ -172,27 +172,35 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                                 dark,
                                 app.displaySettings::setFloatingLyricsTwoLinesMode,
                             )
+                            SettingsToggle(
+                                "悬浮时保持屏幕常亮",
+                                "车机或桌面听歌时防止自动熄屏",
+                                app.displaySettings.floatingLyricsKeepScreenOn,
+                                dark,
+                                app.displaySettings::setFloatingLyricsKeepScreen,
+                            )
                             SettingsDetentSlider(
                                 title = "悬浮歌词字号",
-                                value = app.displaySettings.floatingLyricsFontSp,
-                                min = 14,
-                                max = 28,
+                                value = app.displaySettings.floatingLyricsFontSp.coerceIn(12, 60),
+                                displayValue = app.displaySettings.floatingLyricsFontSp,
+                                min = 12,
+                                max = 60,
                                 unit = "sp",
                                 dark = dark,
                                 onValueChange = app.displaySettings::setFloatingLyricsFontSize,
                             )
-                            Row(
-                                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                            Column(
+                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                WindowText("悬浮歌词配色", ink, 13, FontWeight.Medium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                WindowText("悬浮歌词配色", ink, 14, FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     FloatingLyricsColors.presets.forEachIndexed { idx, (argb, name) ->
                                         val chosen = app.displaySettings.floatingLyricsColorIndex == idx
+                                        val dotInteraction = remember(idx) { MutableInteractionSource() }
                                         Box(
                                             Modifier
-                                                .size(22.dp)
+                                                .size(24.dp)
                                                 .background(Color(argb), androidx.compose.foundation.shape.CircleShape)
                                                 .border(
                                                     width = if (chosen) 2.dp else 1.dp,
@@ -200,7 +208,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                                                     shape = androidx.compose.foundation.shape.CircleShape,
                                                 )
                                                 .semantics { contentDescription = name; selected = chosen }
-                                                .clickable(role = Role.RadioButton) {
+                                                .clickable(interactionSource = dotInteraction, indication = null, role = Role.RadioButton) {
                                                     app.displaySettings.setFloatingLyricsColor(idx)
                                                 },
                                         )
@@ -208,6 +216,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                                 }
                             }
                             if (app.displaySettings.floatingLyricsLocked) {
+                                val unlockInteraction = remember { MutableInteractionSource() }
                                 Row(
                                     Modifier.fillMaxWidth().padding(vertical = 2.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -220,7 +229,7 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                                         12,
                                         FontWeight.SemiBold,
                                         modifier = Modifier
-                                            .clickable(role = Role.Button) {
+                                            .clickable(interactionSource = unlockInteraction, indication = null, role = Role.Button) {
                                                 app.displaySettings.setFloatingLyricsLock(false)
                                             }
                                             .padding(horizontal = 6.dp, vertical = 2.dp),
@@ -349,6 +358,7 @@ private fun SettingsDetentSlider(
     max: Int,
     unit: String,
     dark: Boolean,
+    displayValue: Int = value,
     onValueChange: (Int) -> Unit,
 ) {
     val ink = sceneInk(dark)
@@ -389,7 +399,7 @@ private fun SettingsDetentSlider(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             WindowText(title, ink, 14, FontWeight.Medium, lineHeight = 20)
-            WindowText("$currentValue $unit", accent, 14, FontWeight.SemiBold, lineHeight = 20)
+            WindowText("$displayValue $unit", accent, 14, FontWeight.SemiBold, lineHeight = 20)
         }
         Spacer(Modifier.height(6.dp))
         Box(
@@ -439,17 +449,19 @@ private fun SettingsDetentSlider(
                     strokeWidth = trackH,
                     cap = StrokeCap.Round,
                 )
-                // Discrete per-second detent dots
-                val dotRadius = 2.dp.toPx()
-                for (step in 0..span) {
-                    val f = step.toFloat() / span.toFloat()
-                    val x = pad + trackW * f
-                    val passed = x <= thumbX + 1f
-                    drawCircle(
-                        color = if (passed) Color.White.copy(alpha = 0.85f) else ink.copy(alpha = 0.36f),
-                        radius = dotRadius,
-                        center = Offset(x, cy),
-                    )
+                // Discrete per-step detent dots only for short discrete ranges
+                if (span <= 16) {
+                    val dotRadius = 2.dp.toPx()
+                    for (step in 0..span) {
+                        val f = step.toFloat() / span.toFloat()
+                        val x = pad + trackW * f
+                        val passed = x <= thumbX + 1f
+                        drawCircle(
+                            color = if (passed) Color.White.copy(alpha = 0.85f) else ink.copy(alpha = 0.36f),
+                            radius = dotRadius,
+                            center = Offset(x, cy),
+                        )
+                    }
                 }
                 // Tactile thumb
                 val r = 9.5.dp.toPx() * thumbScale
@@ -515,6 +527,7 @@ private fun SettingsUiScaleSlider(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             WindowText("界面缩放", ink, 15, FontWeight.Medium, lineHeight = 22)
+            val resetInteraction = remember { MutableInteractionSource() }
             WindowText(
                 text = "$draft%",
                 color = if (draft == 100) ink else accent,
@@ -523,7 +536,7 @@ private fun SettingsUiScaleSlider(
                 lineHeight = 26,
                 modifier = Modifier
                     .semantics { contentDescription = "当前界面缩放 $draft%，轻点恢复 100%" }
-                    .clickable(enabled = draft != 100, role = Role.Button) {
+                    .clickable(interactionSource = resetInteraction, indication = null, enabled = draft != 100, role = Role.Button) {
                         hapticTick()
                         draft = 100
                         currentCommit(100)

@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
@@ -21,7 +22,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import android.text.TextPaint
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Choreographer
 import android.view.Gravity
@@ -45,6 +45,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -101,12 +103,16 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
     private var attached = false
     private var pillAttached = false
     private var controlsVisible = false
+    private var controlsShownAtMs = 0L
     private var lastSnapshot: PlaybackSnapshot? = null
     private var snapshotUptimeMs = 0L
     private var trackKey = ""
     private var lines: List<MonetTickerLine> = emptyList()
     private var lastPlayingUptimeMs = 0L
     private var tickScheduled = false
+    private var vsyncScheduled = false
+    private var lastFrameNanos = 0L
+    private var anchorCenterX = 0
     private var dragStartWinX = 0
     private var dragStartWinY = 0
     private var pendingDragX = 0
@@ -127,29 +133,66 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
         }
     }
 
-    private val tickRunnable = object : Runnable {
+    private val vsyncFrameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            vsyncScheduled = false
+            if (!attached) return
+            val snap = lastSnapshot ?: return
+            val playing = snap.state == TransportState.PLAYING && !snap.loading
+            val dt = if (lastFrameNanos == 0L) 1f / 60f
+                else ((frameTimeNanos - lastFrameNanos) / 1e9f).coerceIn(0.001f, 0.05f)
+            lastFrameNanos = frameTimeNanos
+            val now = SystemClock.uptimeMillis()
+            if (playing) {
+                lastPlayingUptimeMs = now
+                val posMs = (snap.positionSeconds * 1000.0).roundToInt().toLong() + (now - snapshotUptimeMs)
+                lyricView?.renderAt(posMs, lines, snap.title, snap.artist, dt)
+                vsyncScheduled = true
+                Choreographer.getInstance().postFrameCallback(this)
+            } else {
+                val posMs = (snap.positionSeconds * 1000.0).roundToInt().toLong()
+                lyricView?.renderAt(posMs, lines, snap.title, snap.artist, dt)
+                lastFrameNanos = 0L
+                if (!tickScheduled) {
+                    tickScheduled = true
+                    main.postDelayed(idleCheckRunnable, 500L)
+                }
+            }
+        }
+    }
+
+    private val idleCheckRunnable = object : Runnable {
         override fun run() {
             tickScheduled = false
             if (!attached) return
             val snap = lastSnapshot ?: return
             val playing = snap.state == TransportState.PLAYING && !snap.loading
-            val now = SystemClock.uptimeMillis()
             if (playing) {
-                lastPlayingUptimeMs = now
-                val posMs = (snap.positionSeconds * 1000.0).roundToInt().toLong() + (now - snapshotUptimeMs)
-                lyricView?.renderAt(posMs, lines, snap.title, snap.artist)
-                tickScheduled = true
-                main.postDelayed(this, 33L)
-            } else {
-                val posMs = (snap.positionSeconds * 1000.0).roundToInt().toLong()
-                lyricView?.renderAt(posMs, lines, snap.title, snap.artist)
-                if (now - lastPlayingUptimeMs >= PAUSE_HIDE_MS && !controlsVisible) {
-                    detach()
-                } else {
-                    tickScheduled = true
-                    main.postDelayed(this, 500L)
-                }
+                ensureFrameLoop(true)
+                return
             }
+            val now = SystemClock.uptimeMillis()
+            if (now - lastPlayingUptimeMs >= PAUSE_HIDE_MS && !controlsVisible) {
+                detach()
+            } else {
+                tickScheduled = true
+                main.postDelayed(this, 500L)
+            }
+        }
+    }
+
+    private fun ensureFrameLoop(playing: Boolean) {
+        if (playing) {
+            main.removeCallbacks(idleCheckRunnable)
+            tickScheduled = false
+            if (!vsyncScheduled) {
+                vsyncScheduled = true
+                lastFrameNanos = 0L
+                Choreographer.getInstance().postFrameCallback(vsyncFrameCallback)
+            }
+        } else if (!vsyncScheduled && !tickScheduled) {
+            tickScheduled = true
+            main.postDelayed(idleCheckRunnable, 500L)
         }
     }
 
@@ -195,6 +238,7 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
         if (settings.floatingLyricsLocked && controlsVisible) {
             hideControlsPill()
         }
+        syncKeepScreenOnFlag(settings.floatingLyricsKeepScreenOn)
         lyricView?.applyAppearance()
         pillView?.applyTheme(isDarkMode())
         pillView?.updatePlaybackIcon(playing)
@@ -203,11 +247,8 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
         } else {
             (snap.positionSeconds * 1000.0).roundToInt().toLong()
         }
-        lyricView?.renderAt(posMs, lines, snap.title, snap.artist)
-        if (!tickScheduled) {
-            tickScheduled = true
-            main.post(tickRunnable)
-        }
+        lyricView?.renderAt(posMs, lines, snap.title, snap.artist, 1f / 60f)
+        ensureFrameLoop(playing)
         updateLockNotification(settings.floatingLyricsLocked)
     }
 
@@ -252,25 +293,27 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
         return app.displaySettings.dark(sysDark)
     }
 
+    private fun syncKeepScreenOnFlag(keepOn: Boolean) {
+        val p = lyricParams ?: return
+        val v = lyricView ?: return
+        if (!attached) return
+        val hadFlag = (p.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0
+        if (hadFlag == keepOn) return
+        p.flags = if (keepOn) {
+            p.flags or WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+        } else {
+            p.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON.inv()
+        }
+        runCatching { windowManager.updateViewLayout(v, p) }
+    }
+
     private fun attach() {
         if (attached) return
         val dm = app.resources.displayMetrics
-        val savedX = app.displaySettings.floatingLyricsX(isLandscape())
+        val savedCx = app.displaySettings.floatingLyricsCenterX(isLandscape())
         val savedY = app.displaySettings.floatingLyricsY(isLandscape())
-        val initialX = if (savedX >= 0) savedX else (dm.widthPixels * 0.12f).roundToInt()
+        anchorCenterX = if (savedCx >= 0) savedCx.coerceIn(0, dm.widthPixels) else dm.widthPixels / 2
         val initialY = if (savedY >= 0) savedY else (dm.heightPixels * 0.14f).roundToInt()
-
-        val lp = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.TRANSLUCENT,
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = initialX
-            y = initialY
-        }
 
         val view = FloatingLyricsCanvasView(
             context = app,
@@ -298,11 +341,11 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
                 pendingDragY = p.y
             },
             onDragToOffset = { totalDx, totalDy ->
-                val v = lyricView ?: return@FloatingLyricsCanvasView
+                val p = lyricParams ?: return@FloatingLyricsCanvasView
                 val screenW = app.resources.displayMetrics.widthPixels
                 val screenH = app.resources.displayMetrics.heightPixels
-                val maxX = (screenW - v.width.coerceAtLeast(80)).coerceAtLeast(0)
-                val maxY = (screenH - v.height.coerceAtLeast(60)).coerceAtLeast(0)
+                val maxX = (screenW - p.width.coerceAtLeast(80)).coerceAtLeast(0)
+                val maxY = (screenH - p.height.coerceAtLeast(60)).coerceAtLeast(0)
                 pendingDragX = (dragStartWinX + totalDx).coerceIn(0, maxX)
                 pendingDragY = (dragStartWinY + totalDy).coerceIn(0, maxY)
                 // Coalesce high-rate touch moves to one WindowManager relayout per vsync frame.
@@ -323,9 +366,42 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
                     p.y = pendingDragY
                     runCatching { windowManager.updateViewLayout(v, p) }
                 }
-                app.displaySettings.saveFloatingLyricsPos(isLandscape(), p.x, p.y)
+                anchorCenterX = (p.x + p.width / 2).coerceIn(0, app.resources.displayMetrics.widthPixels)
+                app.displaySettings.saveFloatingLyricsPos(isLandscape(), anchorCenterX, p.y)
+            },
+            onSizeNeeded = { desiredW, desiredH ->
+                val p = lyricParams ?: return@FloatingLyricsCanvasView
+                val v = lyricView ?: return@FloatingLyricsCanvasView
+                if (!attached) return@FloatingLyricsCanvasView
+                val screenW = app.resources.displayMetrics.widthPixels
+                val screenH = app.resources.displayMetrics.heightPixels
+                // Update x and width atomically so the lyrics stay pinned to anchorCenterX across line changes.
+                val newX = (anchorCenterX - desiredW / 2).coerceIn(0, (screenW - desiredW).coerceAtLeast(0))
+                val newY = p.y.coerceIn(0, (screenH - desiredH).coerceAtLeast(0))
+                if (p.width != desiredW || p.height != desiredH || p.x != newX || p.y != newY) {
+                    p.width = desiredW
+                    p.height = desiredH
+                    p.x = newX
+                    p.y = newY
+                    runCatching { windowManager.updateViewLayout(v, p) }
+                }
             },
         )
+
+        val (initW, initH) = view.measureDesiredSize()
+        val initialX = (anchorCenterX - initW / 2).coerceIn(0, (dm.widthPixels - initW).coerceAtLeast(0))
+        val keepFlag = if (app.displaySettings.floatingLyricsKeepScreenOn) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0
+        val lp = WindowManager.LayoutParams(
+            initW,
+            initH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or keepFlag,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = initialX
+            y = initialY
+        }
 
         runCatching {
             windowManager.addView(view, lp)
@@ -352,26 +428,23 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
             context = app,
             onPrev = {
                 rescheduleHideControls()
-                scope.launch(Dispatchers.IO) { runCatching { app.bridge.previous() } }
+                scope.launch(Dispatchers.IO) { runCatching { app.bridge.previous() }; PlaybackService.requestRefresh() }
             },
             onPlayPause = {
                 rescheduleHideControls()
                 val playingNow = lastSnapshot?.state == TransportState.PLAYING
                 scope.launch(Dispatchers.IO) {
                     runCatching { if (playingNow) app.bridge.pause() else app.bridge.play() }
+                    PlaybackService.requestRefresh()
                 }
             },
             onNext = {
                 rescheduleHideControls()
-                scope.launch(Dispatchers.IO) { runCatching { app.bridge.next() } }
+                scope.launch(Dispatchers.IO) { runCatching { app.bridge.next() }; PlaybackService.requestRefresh() }
             },
-            onSmaller = {
+            onFontDelta = { delta ->
                 rescheduleHideControls()
-                app.displaySettings.setFloatingLyricsFontSize(app.displaySettings.floatingLyricsFontSp - 1)
-            },
-            onLarger = {
-                rescheduleHideControls()
-                app.displaySettings.setFloatingLyricsFontSize(app.displaySettings.floatingLyricsFontSp + 1)
+                app.displaySettings.setFloatingLyricsFontSize(app.displaySettings.floatingLyricsFontSp + delta)
             },
             onLock = {
                 hideControlsPill()
@@ -379,6 +452,12 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
                 Toast.makeText(app, "已锁定，连续双击歌词即可解锁", Toast.LENGTH_SHORT).show()
             },
             onClose = { closeFromOverlay() },
+            onOutsideTouch = {
+                // Ignore the opening tap on the lyrics itself, dismiss immediately on any other tap outside.
+                if (controlsVisible && SystemClock.uptimeMillis() - controlsShownAtMs > 120L) {
+                    hideControlsPill()
+                }
+            },
         ).also { pillView = it }
 
         pill.applyTheme(isDarkMode())
@@ -396,7 +475,9 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
@@ -416,6 +497,7 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
             }
         }
         controlsVisible = true
+        controlsShownAtMs = SystemClock.uptimeMillis()
         pill.animateShow(fromBelow = aboveY >= (24 * density).roundToInt())
         rescheduleHideControls()
     }
@@ -435,7 +517,12 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
 
     private fun detach() {
         main.removeCallbacks(hideControlsRunnable)
-        main.removeCallbacks(tickRunnable)
+        main.removeCallbacks(idleCheckRunnable)
+        if (vsyncScheduled) {
+            Choreographer.getInstance().removeFrameCallback(vsyncFrameCallback)
+            vsyncScheduled = false
+        }
+        lastFrameNanos = 0L
         if (dragFrameScheduled) {
             Choreographer.getInstance().removeFrameCallback(dragFrameCallback)
             dragFrameScheduled = false
@@ -449,6 +536,7 @@ internal class FloatingLyricsController(private val app: FoliaApp) {
         pillView = null
         pillParams = null
         if (attached) {
+            lyricView?.recycleBitmaps()
             lyricView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         }
         lyricView = null
@@ -624,10 +712,10 @@ private class FloatingControlsPillView(
     onPrev: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
-    onSmaller: () -> Unit,
-    onLarger: () -> Unit,
+    onFontDelta: (Int) -> Unit,
     onLock: () -> Unit,
     onClose: () -> Unit,
+    private val onOutsideTouch: () -> Unit,
 ) : LinearLayout(context) {
     private val density = resources.displayMetrics.density
     private val pillBg = GradientDrawable().apply { cornerRadius = 999f * density }
@@ -651,8 +739,8 @@ private class FloatingControlsPillView(
         addView(playBtn)
         addView(iconBtn(PillIconKind.NEXT, onNext))
         addView(divider())
-        addView(textBtn("A-", onSmaller))
-        addView(textBtn("A+", onLarger))
+        addView(repeatableFontBtn("A-", -1, onFontDelta))
+        addView(repeatableFontBtn("A+", 1, onFontDelta))
         addView(divider())
         addView(iconBtn(PillIconKind.LOCK, onLock))
         addView(iconBtn(PillIconKind.CLOSE, onClose))
@@ -670,13 +758,53 @@ private class FloatingControlsPillView(
     private fun iconBtn(kind: PillIconKind, action: () -> Unit): PillIconButton =
         PillIconButton(context, kind, action).also { iconButtons += it }
 
-    private fun textBtn(label: String, action: () -> Unit): TextView = TextView(context).apply {
+    // Supports single tap (±1sp) and press-and-hold rapid scaling (±2..3sp) for car head units and tablets.
+    private fun repeatableFontBtn(label: String, sign: Int, onDelta: (Int) -> Unit): TextView = TextView(context).apply {
         text = label
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         gravity = Gravity.CENTER
         layoutParams = LayoutParams((34 * density).roundToInt(), (36 * density).roundToInt())
-        setOnClickListener { action() }
+        var repeating = false
+        var ticks = 0
+        val repeatTask = object : Runnable {
+            override fun run() {
+                repeating = true
+                ticks += 1
+                val step = if (ticks >= 10) 3 else 2
+                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onDelta(sign * step)
+                postDelayed(this, 65L)
+            }
+        }
+        setOnTouchListener { v, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    v.alpha = 0.52f
+                    repeating = false
+                    ticks = 0
+                    v.postDelayed(repeatTask, 320L)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    v.alpha = 1f
+                    v.removeCallbacks(repeatTask)
+                    if (!repeating) {
+                        v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onDelta(sign)
+                    }
+                    repeating = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    v.alpha = 1f
+                    v.removeCallbacks(repeatTask)
+                    repeating = false
+                    true
+                }
+                else -> false
+            }
+        }
         textButtons += this
     }
 
@@ -726,6 +854,14 @@ private class FloatingControlsPillView(
             .withEndAction(onEnd)
             .start()
     }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
+            onOutsideTouch()
+            return false
+        }
+        return super.onTouchEvent(event)
+    }
 }
 
 private class FloatingLyricsCanvasView(
@@ -736,17 +872,28 @@ private class FloatingLyricsCanvasView(
     private val onDragStart: () -> Unit,
     private val onDragToOffset: (Int, Int) -> Unit,
     private val onDragEnd: () -> Unit,
+    private val onSizeNeeded: (Int, Int) -> Unit,
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-    private val mainBasePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val mainFillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
-    private val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val mainBasePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val mainFillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val subPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG)
+    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val clipRect = RectF()
 
     private var primaryText = ""
     private var secondaryText = ""
     private var progress = 1f
+    private var mainTextW = 0f
+    private var subTextW = 0f
+    private var mainScrollX = 0f
+    private var subScrollX = 0f
+    private var mainBaseBmp: Bitmap? = null
+    private var mainFillBmp: Bitmap? = null
+    private var subBmp: Bitmap? = null
+    private var bmpPadX = 0f
+    private var bmpPadTop = 0f
     private var lastAppearanceKey: Triple<Int, Int, Boolean>? = null
     private var pendingLayoutAfterDrag = false
 
@@ -790,15 +937,64 @@ private class FloatingLyricsCanvasView(
         subPaint.color = subColor
         subPaint.setShadowLayer(3.5f * density, 0f, 1f * density, shadowColor)
 
+        bmpPadX = ceil(6f * density)
+        bmpPadTop = ceil(4f * density)
+        rebuildPrimaryBitmaps()
+        rebuildSecondaryBitmap()
+
         if (dragging) {
             pendingLayoutAfterDrag = true
         } else {
+            val (w, h) = measureDesiredSize()
+            onSizeNeeded(w, h)
             requestLayout()
         }
         invalidate()
     }
 
-    fun renderAt(positionMs: Long, lines: List<MonetTickerLine>, title: String, artist: String) {
+    fun recycleBitmaps() {
+        mainBaseBmp?.recycle(); mainBaseBmp = null
+        mainFillBmp?.recycle(); mainFillBmp = null
+        subBmp?.recycle(); subBmp = null
+    }
+
+    private fun bakeLineBitmap(text: String, paint: TextPaint): Pair<Bitmap?, Float> {
+        if (text.isEmpty()) return null to 0f
+        val textW = paint.measureText(text)
+        val padX = bmpPadX
+        val padTop = bmpPadTop
+        val padBottom = ceil(7f * density)
+        val lineH = paint.descent() - paint.ascent()
+        val bw = ceil(textW + padX * 2f).toInt().coerceIn(1, 8192)
+        val bh = ceil(lineH + padTop + padBottom).toInt().coerceIn(1, 1024)
+        val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        c.drawText(text, padX, padTop - paint.ascent(), paint)
+        return bmp to textW
+    }
+
+    private fun rebuildPrimaryBitmaps() {
+        mainBaseBmp?.recycle(); mainBaseBmp = null
+        mainFillBmp?.recycle(); mainFillBmp = null
+        val (base, w) = bakeLineBitmap(primaryText, mainBasePaint)
+        val (fill, _) = bakeLineBitmap(primaryText, mainFillPaint)
+        mainBaseBmp = base
+        mainFillBmp = fill
+        mainTextW = w
+    }
+
+    private fun rebuildSecondaryBitmap() {
+        subBmp?.recycle(); subBmp = null
+        if (!settings.floatingLyricsTwoLines || secondaryText.isEmpty()) {
+            subTextW = 0f
+            return
+        }
+        val (sub, w) = bakeLineBitmap(secondaryText, subPaint)
+        subBmp = sub
+        subTextW = w
+    }
+
+    fun renderAt(positionMs: Long, lines: List<MonetTickerLine>, title: String, artist: String, dt: Float) {
         var nextPrimary = ""
         var nextSecondary = ""
         var nextProgress = 1f
@@ -812,29 +1008,119 @@ private class FloatingLyricsCanvasView(
                 if (lines[i].startMs <= positionMs) activeIdx = i else break
             }
             val cur = lines[activeIdx]
-            nextPrimary = cur.text.trim()
-            nextProgress = computeWordProgress(cur, positionMs)
-            if (settings.floatingLyricsTwoLines) {
-                val tr = cur.translation?.trim().orEmpty()
-                nextSecondary = if (tr.isNotEmpty()) {
-                    tr
+            if (isInterludeDots(cur.text)) {
+                // During dot-only interludes, keep the upcoming lyric at full primary size instead of shrinking it to secondary.
+                val upcomingIdx = ((activeIdx + 1) until lines.size).firstOrNull { !isInterludeDots(lines[it].text) }
+                if (upcomingIdx != null) {
+                    val up = lines[upcomingIdx]
+                    nextPrimary = up.text.trim()
+                    nextProgress = 0f
+                    if (settings.floatingLyricsTwoLines) {
+                        val tr = up.translation?.trim().orEmpty()
+                        nextSecondary = if (tr.isNotEmpty()) {
+                            tr
+                        } else {
+                            ((upcomingIdx + 1) until lines.size)
+                                .firstOrNull { !isInterludeDots(lines[it].text) }
+                                ?.let { lines[it].text.trim() }
+                                .orEmpty()
+                        }
+                    }
                 } else {
-                    lines.getOrNull(activeIdx + 1)?.text?.trim().orEmpty()
+                    val prevIdx = (activeIdx - 1 downTo 0).firstOrNull { !isInterludeDots(lines[it].text) }
+                    nextPrimary = if (prevIdx != null) lines[prevIdx].text.trim() else title
+                    nextProgress = 1f
+                    nextSecondary = if (settings.floatingLyricsTwoLines && prevIdx == null) artist else ""
+                }
+            } else {
+                nextPrimary = cur.text.trim()
+                nextProgress = computeWordProgress(cur, positionMs)
+                if (settings.floatingLyricsTwoLines) {
+                    val tr = cur.translation?.trim().orEmpty()
+                    nextSecondary = if (tr.isNotEmpty()) {
+                        tr
+                    } else {
+                        ((activeIdx + 1) until lines.size)
+                            .firstOrNull { !isInterludeDots(lines[it].text) }
+                            ?.let { lines[it].text.trim() }
+                            .orEmpty()
+                    }
                 }
             }
         }
 
-        val textChanged = nextPrimary != primaryText || nextSecondary != secondaryText
-        if (textChanged || abs(nextProgress - progress) > 0.008f) {
+        val primaryChanged = nextPrimary != primaryText
+        val secondaryChanged = nextSecondary != secondaryText
+        val textChanged = primaryChanged || secondaryChanged
+        if (primaryChanged) {
             primaryText = nextPrimary
+            mainScrollX = 0f
+            rebuildPrimaryBitmaps()
+        }
+        if (secondaryChanged) {
             secondaryText = nextSecondary
+            subScrollX = 0f
+            rebuildSecondaryBitmap()
+        }
+
+        // Advance subpixel horizontal scroll smoothly at display VSync rate.
+        val padX = 6f * density
+        val maxW = (width - padX * 2f).coerceAtLeast(1f)
+        val damp = 1f - exp(-10f * dt)
+        var scrollMoved = false
+        if (mainTextW > maxW) {
+            val overflow = mainTextW - maxW
+            val target = (mainTextW * nextProgress - maxW * 0.45f).coerceIn(0f, overflow)
+            val nextScroll = mainScrollX + (target - mainScrollX) * damp
+            if (abs(nextScroll - mainScrollX) > 0.05f) {
+                mainScrollX = nextScroll
+                scrollMoved = true
+            } else if (abs(target - mainScrollX) > 0.01f) {
+                mainScrollX = target
+                scrollMoved = true
+            }
+        } else if (mainScrollX != 0f) {
+            mainScrollX = 0f
+            scrollMoved = true
+        }
+        if (settings.floatingLyricsTwoLines && subTextW > maxW) {
+            val subOverflow = subTextW - maxW
+            val subFrac = ((nextProgress - 0.12f) / 0.76f).coerceIn(0f, 1f)
+            val target = subOverflow * subFrac
+            val nextScroll = subScrollX + (target - subScrollX) * damp
+            if (abs(nextScroll - subScrollX) > 0.05f) {
+                subScrollX = nextScroll
+                scrollMoved = true
+            } else if (abs(target - subScrollX) > 0.01f) {
+                subScrollX = target
+                scrollMoved = true
+            }
+        } else if (subScrollX != 0f) {
+            subScrollX = 0f
+            scrollMoved = true
+        }
+
+        val progressMoved = abs(nextProgress - progress) > 0.0005f
+        if (textChanged || progressMoved || scrollMoved) {
             progress = nextProgress
             if (textChanged) {
                 // Defer window resize until drag finishes so WindowManager never stalls mid-drag.
-                if (dragging) pendingLayoutAfterDrag = true else requestLayout()
+                if (dragging) {
+                    pendingLayoutAfterDrag = true
+                } else {
+                    val (w, h) = measureDesiredSize()
+                    onSizeNeeded(w, h)
+                    requestLayout()
+                }
             }
             invalidate()
         }
+    }
+
+    private fun isInterludeDots(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return true
+        return t.all { it == '·' || it == '.' || it == '•' || it == '…' || it == '・' || it.isWhitespace() }
     }
 
     private fun computeWordProgress(line: MonetTickerLine, posMs: Long): Float {
@@ -945,11 +1231,24 @@ private class FloatingLyricsCanvasView(
             onDragEnd()
             if (pendingLayoutAfterDrag) {
                 pendingLayoutAfterDrag = false
+                val (w, h) = measureDesiredSize()
+                onSizeNeeded(w, h)
                 requestLayout()
             }
         } else if (wasTapAllowed) {
             onTapToggleControls()
         }
+    }
+
+    fun measureDesiredSize(): Pair<Int, Int> {
+        val screenMax = (resources.displayMetrics.widthPixels - 24f * density).roundToInt().coerceAtLeast(120)
+        val mainW = mainFillPaint.measureText(primaryText)
+        val subW = if (settings.floatingLyricsTwoLines && secondaryText.isNotEmpty()) subPaint.measureText(secondaryText) else 0f
+        val desiredW = (maxOf(mainW, subW) + 20f * density).roundToInt().coerceIn((96f * density).roundToInt(), screenMax)
+        val mainH = mainFillPaint.fontSpacing
+        val subH = if (settings.floatingLyricsTwoLines) subPaint.fontSpacing + 4f * density else 0f
+        val totalH = (mainH + subH + 10f * density).roundToInt()
+        return desiredW to totalH
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -958,40 +1257,46 @@ private class FloatingLyricsCanvasView(
             setMeasuredDimension(lockedWidthDuringDrag, lockedHeightDuringDrag)
             return
         }
-        val screenMax = (resources.displayMetrics.widthPixels - 24f * density).roundToInt().coerceAtLeast(120)
-        val mainW = mainFillPaint.measureText(primaryText)
-        val subW = if (settings.floatingLyricsTwoLines && secondaryText.isNotEmpty()) subPaint.measureText(secondaryText) else 0f
-        val desiredW = (maxOf(mainW, subW) + 20f * density).roundToInt().coerceIn((96f * density).roundToInt(), screenMax)
-        val mainH = mainFillPaint.fontSpacing
-        val subH = if (settings.floatingLyricsTwoLines) subPaint.fontSpacing + 4f * density else 0f
-        val totalH = (mainH + subH + 10f * density).roundToInt()
+        if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.EXACTLY &&
+            MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY
+        ) {
+            setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
+            return
+        }
+        val (desiredW, totalH) = measureDesiredSize()
         setMeasuredDimension(desiredW, totalH)
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val maxW = (width - 12f * density).coerceAtLeast(1f)
+        val padX = 6f * density
+        val maxW = (width - padX * 2f).coerceAtLeast(1f)
         val cx = width * 0.5f
 
-        val mainEllipsized = TextUtils.ellipsize(primaryText, mainFillPaint, maxW, TextUtils.TruncateAt.END).toString()
-        val mainW = mainFillPaint.measureText(mainEllipsized)
-        val mainLeft = cx - mainW * 0.5f
-        val mainBaseline = 4f * density - mainFillPaint.ascent()
+        val baseBmp = mainBaseBmp
+        val fillBmp = mainFillBmp
+        val mainLeft = if (mainTextW <= maxW) cx - mainTextW * 0.5f else padX - mainScrollX
+        val mainTop = 4f * density - bmpPadTop
 
-        canvas.drawText(mainEllipsized, mainLeft, mainBaseline, mainBasePaint)
-        if (progress > 0.001f) {
+        canvas.save()
+        canvas.clipRect(padX, 0f, width - padX, height.toFloat())
+        if (baseBmp != null) {
+            canvas.drawBitmap(baseBmp, mainLeft - bmpPadX, mainTop, bmpPaint)
+        }
+        if (fillBmp != null && progress > 0.001f) {
             canvas.save()
-            clipRect.set(mainLeft, 0f, mainLeft + mainW * progress, mainBaseline + mainFillPaint.descent() + 6f * density)
+            clipRect.set(mainLeft - bmpPadX, 0f, mainLeft + mainTextW * progress, mainTop + fillBmp.height.toFloat())
             canvas.clipRect(clipRect)
-            canvas.drawText(mainEllipsized, mainLeft, mainBaseline, mainFillPaint)
+            canvas.drawBitmap(fillBmp, mainLeft - bmpPadX, mainTop, bmpPaint)
             canvas.restore()
         }
 
-        if (settings.floatingLyricsTwoLines && secondaryText.isNotEmpty()) {
-            val subEllipsized = TextUtils.ellipsize(secondaryText, subPaint, maxW, TextUtils.TruncateAt.END).toString()
-            val subW = subPaint.measureText(subEllipsized)
-            val subBaseline = mainBaseline + mainFillPaint.descent() + 4f * density - subPaint.ascent()
-            canvas.drawText(subEllipsized, cx - subW * 0.5f, subBaseline, subPaint)
+        val sBmp = subBmp
+        if (settings.floatingLyricsTwoLines && sBmp != null) {
+            val subLeft = if (subTextW <= maxW) cx - subTextW * 0.5f else padX - subScrollX
+            val subTop = 4f * density + (mainFillPaint.descent() - mainFillPaint.ascent()) + 4f * density - bmpPadTop
+            canvas.drawBitmap(sBmp, subLeft - bmpPadX, subTop, bmpPaint)
         }
+        canvas.restore()
     }
 }

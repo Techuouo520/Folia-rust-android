@@ -75,13 +75,21 @@ internal class DisplaySettings(context: Context) {
         store.edit().putBoolean("floating-lyrics-two-lines",twoLines).apply()
         onFloatingLyricsChanged?.invoke()
     }
-    var floatingLyricsFontSp by mutableIntStateOf(store.getInt("floating-lyrics-font-sp",19).coerceIn(14,28))
+    var floatingLyricsFontSp by mutableIntStateOf(store.getInt("floating-lyrics-font-sp",19).coerceIn(12,120))
         private set
     fun setFloatingLyricsFontSize(sp: Int) {
-        val clamped=sp.coerceIn(14,28)
+        val clamped=sp.coerceIn(12,120)
         if(floatingLyricsFontSp==clamped) return
         floatingLyricsFontSp=clamped
         store.edit().putInt("floating-lyrics-font-sp",clamped).apply()
+        onFloatingLyricsChanged?.invoke()
+    }
+    var floatingLyricsKeepScreenOn by mutableStateOf(store.getBoolean("floating-lyrics-keep-screen-on",false))
+        private set
+    fun setFloatingLyricsKeepScreen(enabled: Boolean) {
+        if(floatingLyricsKeepScreenOn==enabled) return
+        floatingLyricsKeepScreenOn=enabled
+        store.edit().putBoolean("floating-lyrics-keep-screen-on",enabled).apply()
         onFloatingLyricsChanged?.invoke()
     }
     var floatingLyricsLocked by mutableStateOf(store.getBoolean("floating-lyrics-locked",false))
@@ -101,17 +109,17 @@ internal class DisplaySettings(context: Context) {
         store.edit().putInt("floating-lyrics-color",clamped).apply()
         onFloatingLyricsChanged?.invoke()
     }
-    fun floatingLyricsX(landscape: Boolean): Int {
-        val key=if(landscape) "floating-lyrics-x-land" else "floating-lyrics-x-port"
+    fun floatingLyricsCenterX(landscape: Boolean): Int {
+        val key=if(landscape) "floating-lyrics-cx-land" else "floating-lyrics-cx-port"
         return store.getInt(key,-1)
     }
     fun floatingLyricsY(landscape: Boolean): Int {
         val key=if(landscape) "floating-lyrics-y-land" else "floating-lyrics-y-port"
         return store.getInt(key,-1)
     }
-    fun saveFloatingLyricsPos(landscape: Boolean, x: Int, y: Int) {
-        val xKey=if(landscape) "floating-lyrics-x-land" else "floating-lyrics-x-port"
+    fun saveFloatingLyricsPos(landscape: Boolean, centerX: Int, y: Int) {
+        val xKey=if(landscape) "floating-lyrics-cx-land" else "floating-lyrics-cx-port"
         val yKey=if(landscape) "floating-lyrics-y-land" else "floating-lyrics-y-port"
-        store.edit().putInt(xKey,x).putInt(yKey,y).apply()
+        store.edit().putInt(xKey,centerX).putInt(yKey,y).apply()
     }
 }

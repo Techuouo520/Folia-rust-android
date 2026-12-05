@@ -1,6 +1,7 @@
 package io.github.techuouo520.folia
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -24,8 +25,9 @@ internal fun AppearanceChoices(settings: DisplaySettings) {
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
             listOf("system" to "跟随系统","light" to "浅色","dark" to "深色").forEach {(mode,label)->
                 val chosen=settings.themeMode==mode
+                val interaction=remember(mode) {MutableInteractionSource()}
                 Column(Modifier.weight(1f).semantics {selected=chosen;contentDescription=label}
-                    .clickable(role=Role.RadioButton,onClick={settings.setTheme(mode)}),horizontalAlignment=Alignment.CenterHorizontally) {
+                    .clickable(interactionSource=interaction,indication=null,role=Role.RadioButton,onClick={settings.setTheme(mode)}),horizontalAlignment=Alignment.CenterHorizontally) {
                     Box(Modifier.fillMaxWidth().padding(3.dp).border(if(chosen) 2.dp else 0.dp,if(chosen) accent else Color.Transparent,RoundedCornerShape(18.dp)).padding(5.dp)) {
                         Canvas(Modifier.fillMaxWidth().height(88.dp).clip(RoundedCornerShape(14.dp))) {
                             fun palette(dark: Boolean) {
