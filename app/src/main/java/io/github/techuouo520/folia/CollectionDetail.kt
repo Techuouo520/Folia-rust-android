@@ -113,6 +113,13 @@ internal fun CollectionDetail(bridge: FoliaBridge, cache: CollectionCache, item:
                 hidden=hidden+identity(page.tracks[catalogue.getValue(cell)])
                 store.edit().putStringSet("hidden",hidden).apply()
             },
+            onDownload={ cell ->
+                indices.value[cell.key]?.let { index ->
+                    tracks.value.getOrNull(index)?.let {
+                        requestOnlineTrackDownload(context, bridge, it)
+                    }
+                }
+            },
         )
         }
         if (!albumVisible) CollectionHeading(

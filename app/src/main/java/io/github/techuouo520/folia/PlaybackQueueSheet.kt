@@ -249,6 +249,27 @@ internal fun PlaybackQueueOverlay(
                                             )
                                         }
                                     }
+                                    if (track.provider.isNotBlank() && track.onlineId.isNotBlank()) {
+                                        val ctx = androidx.compose.ui.platform.LocalContext.current
+                                        Box(
+                                            Modifier.size(28.dp)
+                                                .clip(CircleShape)
+                                                .clickable(role = Role.Button, onClickLabel = "下载") {
+                                                    requestOnlineTrackDownload(ctx, bridge, track)
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            androidx.compose.foundation.Canvas(Modifier.size(13.dp)) {
+                                                val ink = colors.onSurfaceVariant.copy(alpha = 0.78f)
+                                                val stroke = 1.6.dp.toPx()
+                                                val cx = size.width * 0.5f
+                                                drawLine(ink, Offset(cx, size.height * 0.12f), Offset(cx, size.height * 0.68f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(cx - size.width * 0.24f, size.height * 0.46f), Offset(cx, size.height * 0.70f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(cx + size.width * 0.24f, size.height * 0.46f), Offset(cx, size.height * 0.70f), stroke, StrokeCap.Round)
+                                                drawLine(ink, Offset(size.width * 0.16f, size.height * 0.88f), Offset(size.width * 0.84f, size.height * 0.88f), stroke, StrokeCap.Round)
+                                            }
+                                        }
+                                    }
                                     Box(
                                         Modifier.size(28.dp)
                                             .clip(CircleShape)

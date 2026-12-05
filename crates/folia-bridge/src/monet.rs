@@ -598,10 +598,6 @@ impl FoliaBridge {
             if p.style != next {
                 p.style = next;
                 p.presented = None;
-                if next == Style::Monet {
-                    p.ticker_lyrics = None;
-                    p.ticker_bounds = None;
-                }
             }
         });
     }

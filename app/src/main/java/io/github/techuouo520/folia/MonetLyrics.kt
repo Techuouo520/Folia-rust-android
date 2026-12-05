@@ -150,8 +150,8 @@ internal fun MonetLyrics(bridge: FoliaBridge, playback: PlaybackSnapshot, dark: 
                     it.report = { result -> status = result; onStatus(result) }
                     it.update(source, playback, dark, settings.style, settings.value, settings.nebbia, rendering, viewport)
                 })
-            // Nebbia handles taps across the whole glass; portrait Monet wakes on any tap while hidden and hides via blank-area taps.
-            if (controlsVisible && ((isNebbia && (tapToHideEnabled || chromeHidden)) || (supportsImmersive && chromeHidden))) {
+            // Nebbia handles taps across the whole glass; portrait Monet handles blank-area taps inside MonetPosterView so lyrics stay scrollable when chrome is hidden.
+            if (controlsVisible && isNebbia && (tapToHideEnabled || chromeHidden)) {
                 Box(Modifier.fillMaxSize().pointerInput(navigation, isNebbia, tapToHideEnabled) {
                     detectTapGestures {
                         navigation?.let { nav ->
@@ -219,6 +219,7 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     var onPortraitOffset: (Float) -> Unit = {}
     var onFramePresented: () -> Unit = {}
     var onBackgroundTap: () -> Unit = {}
+    var onPortraitVerticalTouch: ((MotionEvent) -> Boolean)? = null
     var report: (Int) -> Unit = {}
 
     // Everything below belongs to this surface's Looper, including its vsync registration.
@@ -246,6 +247,8 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
     private var lastY = 0f
     private var scrolling = false
     private var dragging = false
+    private var moved = false
+    private var forwardingToTicker = false
 
     private external fun attach(surface: Surface, width: Int, height: Int): Boolean
     private external fun detach()
@@ -459,22 +462,55 @@ internal class MonetView(context: Context, private val bridge: FoliaBridge) :
         if (requested?.style == "nebbia") return false
         val x = event.x
         val y = event.y
+        if (forwardingToTicker) {
+            onPortraitVerticalTouch?.invoke(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                forwardingToTicker = false
+                scrolling = false
+                dragging = false
+                moved = false
+            }
+            return true
+        }
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { startX=x; startY=y; lastY=y; scrolling=false; dragging=false }
+            MotionEvent.ACTION_DOWN -> { startX=x; startY=y; lastY=y; scrolling=false; dragging=false; moved=false; forwardingToTicker=false }
             MotionEvent.ACTION_MOVE -> {
+                val dx = x - startX
+                val dy = y - startY
+                if (!moved && kotlin.math.hypot(dx.toDouble(), dy.toDouble()) > slop) moved = true
                 if (!scrolling && !dragging) {
-                    if (abs(y-startY) > slop && abs(y-startY) > abs(x-startX)) scrolling=true
-                    else if (abs(x-startX) > slop) { dragging=true; send(0,startX,startY) }
+                    if (abs(dy) > slop && abs(dy) >= abs(dx)) {
+                        val forward = onPortraitVerticalTouch
+                        if (forward != null) {
+                            val down = MotionEvent.obtain(
+                                event.downTime, event.eventTime, MotionEvent.ACTION_DOWN,
+                                startX, startY, event.metaState,
+                            )
+                            val accepted = forward(down)
+                            down.recycle()
+                            if (accepted) {
+                                forwardingToTicker = true
+                                scrolling = true
+                                forward(event)
+                                lastY = y
+                                return true
+                            }
+                        }
+                        scrolling = true
+                    } else if (abs(dx) > slop) {
+                        dragging = true
+                        send(0, startX, startY)
+                    }
                 }
                 if (scrolling) send(3,x,y,y-lastY) else if (dragging) send(2,x,y)
                 lastY=y
             }
             MotionEvent.ACTION_UP -> if (!scrolling) {
-                if (!dragging) {
+                if (!dragging && !moved) {
                     send(0,x,y)
                     onBackgroundTap()
                 }
-                send(1,x,y)
+                if (dragging || !moved) send(1,x,y)
                 performClick()
             }
             MotionEvent.ACTION_CANCEL -> if (dragging) send(1,x,y)

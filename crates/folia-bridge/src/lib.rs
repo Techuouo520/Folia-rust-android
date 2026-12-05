@@ -10,6 +10,7 @@ pub use lyricchain_native::*;
 
 mod covers;
 pub mod diagnostics;
+pub mod downloads;
 mod library;
 mod online;
 mod playback;
@@ -18,6 +19,7 @@ pub mod updater;
 mod wall;
 
 pub use diagnostics::DiagnosticLogStats;
+pub use downloads::{DownloadPhase, DownloadTask};
 pub use updater::{UpdateChannel, UpdatePhase, UpdateSnapshot, UpdateSource};
 pub use wall::{PointerEnd, WallBoard};
 
@@ -306,6 +308,7 @@ pub struct FoliaBridge {
     covers: covers::CoverHost,
     playback: playback::PlaybackHost,
     updater: updater::UpdateHost,
+    downloads: downloads::DownloadHost,
 }
 
 #[uniffi::export]
@@ -336,6 +339,13 @@ impl FoliaBridge {
         let online = online::OnlineHost::start(&dirs.cache, &dirs.config, &dirs.data)?;
         let covers = covers::CoverHost::start(online.cover_fetcher(), online.local_cover_matcher());
         let updater = updater::UpdateHost::start(dirs.cache.clone())?;
+        let downloads = downloads::DownloadHost::new(
+            online.omni(),
+            online.runtime_handle(),
+            online.sources_ready(),
+            library.clone(),
+            &dirs.data,
+        );
         let playback = playback::PlaybackHost::start(
             online.audio_fetcher(),
             online.lyrics_fetcher(),
@@ -347,7 +357,31 @@ impl FoliaBridge {
         playback.set_quality(settings.audio_quality())?;
         online.restore(settings.online_provider());
         tracing::info!(data = %dirs.data.display(), "bridge initialized");
-        Ok(std::sync::Arc::new(Self { dirs, settings, library, online, covers, playback, updater }))
+        Ok(std::sync::Arc::new(Self { dirs, settings, library, online, covers, playback, updater, downloads }))
+    }
+
+    pub fn download_online_track(&self, track: LibraryTrack, quality: String) -> Result<String, BridgeError> {
+        self.downloads.enqueue(track, quality)
+    }
+
+    pub fn download_tasks(&self) -> Vec<DownloadTask> {
+        self.downloads.tasks()
+    }
+
+    pub fn cancel_download(&self, id: String) {
+        self.downloads.cancel(&id);
+    }
+
+    pub fn retry_download(&self, id: String) -> Result<(), BridgeError> {
+        self.downloads.retry(&id)
+    }
+
+    pub fn clear_finished_downloads(&self) {
+        self.downloads.clear_finished();
+    }
+
+    pub fn download_directory(&self) -> String {
+        self.downloads.directory()
     }
 
     pub fn text(&self, language_tag: String, key: String) -> Result<String, BridgeError> {

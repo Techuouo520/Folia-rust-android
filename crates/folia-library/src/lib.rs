@@ -352,6 +352,44 @@ impl Library {
         Ok(report)
     }
 
+    /// Reads metadata from one audio file and upserts it into the library index immediately.
+    pub fn upsert_file(&mut self, path: &Path) -> Result<Track, LibraryError> {
+        let meta = std::fs::metadata(path).map_err(|source| LibraryError::Io { path: path.to_path_buf(), source })?;
+        let size = meta.len() as i64;
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let key = path.to_str().ok_or_else(|| LibraryError::NonUtf8Path(path.to_path_buf()))?;
+        let t = tags::read(path);
+        self.conn.execute(
+            "INSERT INTO tracks (path, title, artist, album, album_artist, track_no, disc_no, duration, size, mtime,
+             replay_gain_track, replay_gain_album)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(path) DO UPDATE SET title = ?2, artist = ?3, album = ?4, album_artist = ?5,
+             track_no = ?6, disc_no = ?7, duration = ?8, size = ?9, mtime = ?10,
+             replay_gain_track = ?11, replay_gain_album = ?12",
+            params![
+                key,
+                t.title,
+                t.artist,
+                t.album,
+                t.album_artist,
+                t.track_no,
+                t.disc_no,
+                t.duration,
+                size,
+                mtime,
+                t.replay_gain.and_then(|gain| gain.track_db),
+                t.replay_gain.and_then(|gain| gain.album_db),
+            ],
+        )?;
+        let id: i64 = self.conn.query_row("SELECT id FROM tracks WHERE path = ?1", params![key], |row| row.get(0))?;
+        Ok(Track { id, ..t })
+    }
+
     /// All tracks, ordered by artist, album, disc, track number and title.
     pub fn tracks(&self) -> Result<Vec<Track>, LibraryError> {
         let mut stmt = self.conn.prepare(&format!("{TRACK_COLUMNS} ORDER BY {TRACK_ORDER}"))?;

@@ -1,8 +1,12 @@
 package io.github.techuouo520.folia
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import com.lab.hv.NowPlayingLyricsTickerView
 import com.lab.hv.util.AppStrings
 import io.github.techuouo520.folia.bridge.FoliaBridge
@@ -17,7 +21,16 @@ import kotlin.math.roundToLong
 /** Both children share the poster's pixel coordinate system. The ticker owns only the lyric rail. */
 internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLayout(context) {
     val poster = MonetView(context, bridge)
+    private val transitionSnapshot = ImageView(context).apply {
+        scaleType = ImageView.ScaleType.FIT_XY
+        alpha = 0f
+        visibility = View.GONE
+        isClickable = false
+        isFocusable = false
+    }
+    private var snapshotBitmap: Bitmap? = null
     private var ticker: NowPlayingLyricsTickerView? = null
+    private var tickerShown = false
     private var bounds: List<Float>? = null
     private var owner: ArtworkOwner? = null
     private var style = "monet"
@@ -88,6 +101,7 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
     init {
         AppStrings.init(context)
         addView(poster, LayoutParams(-1, -1))
+        addView(transitionSnapshot, LayoutParams(-1, -1))
         poster.onRail = { geometry, lines ->
             if (geometry != null) bounds = geometry
             if (lines != null) replaceRows(lines) else geometry?.let { placeTicker() }
@@ -95,6 +109,18 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         poster.report = {
             posterStatus = it
             publish()
+        }
+        poster.onPortraitVerticalTouch = { event ->
+            val view = ticker
+            if (style == "monet" && !viewport.landscape && rowsReady && view != null && view.visibility == View.VISIBLE) {
+                val copy = android.view.MotionEvent.obtain(event)
+                copy.offsetLocation(-view.left.toFloat(), -view.top.toFloat())
+                val handled = view.onTouchEvent(copy)
+                copy.recycle()
+                handled
+            } else {
+                false
+            }
         }
     }
 
@@ -178,6 +204,10 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
             posterStatus = 0
         }
         if (styleChanged) {
+            val previousStyle = this.style
+            if (visible && width > 0 && height > 0) {
+                captureStyleTransition(previousStyle)
+            }
             this.style = style
             if (style == "monet" && !rowsReady) {
                 bounds = null
@@ -202,11 +232,35 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         val monetMode = style == "monet"
         val shown = monetMode && rowsReady && posterStatus == 1 && active
         ticker?.let { view ->
-            val target = if (shown) View.VISIBLE else View.INVISIBLE
-            if (view.visibility != target) {
-                view.visibility = target
-                view.setTickerEnabled(shown)
-                if (shown) view.setPlaybackState(position, playing, true)
+            if (tickerShown != shown) {
+                tickerShown = shown
+                view.animate().cancel()
+                if (shown) {
+                    view.setTickerEnabled(true)
+                    view.setPlaybackState(position, playing, true)
+                    view.alpha = 0f
+                    view.visibility = View.VISIBLE
+                    view.animate()
+                        .alpha(1f)
+                        .setDuration(180L)
+                        .setInterpolator(android.view.animation.DecelerateInterpolator(1.4f))
+                        .start()
+                } else {
+                    view.setTickerEnabled(false)
+                    if (view.visibility == View.VISIBLE && active) {
+                        view.animate()
+                            .alpha(0f)
+                            .setDuration(140L)
+                            .setInterpolator(android.view.animation.AccelerateInterpolator(1.2f))
+                            .withEndAction {
+                                if (!tickerShown) view.visibility = View.INVISIBLE
+                            }
+                            .start()
+                    } else {
+                        view.alpha = 0f
+                        view.visibility = View.INVISIBLE
+                    }
+                }
             }
         }
         report(when {
@@ -221,12 +275,15 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         rowGeneration++
         rowsReady = false
         rowsFailed = false
+        tickerShown = false
         poster.setTickerReady(false)
         ticker?.let { view ->
+            view.animate().cancel()
             view.setOnRowsReadyListener(null)
             view.setOnLyricsErrorListener(null)
             view.setTickerEnabled(false)
             view.cancelPendingLyricsWork()
+            view.alpha = 0f
             view.visibility = View.INVISIBLE
         }
     }
@@ -238,7 +295,55 @@ internal class MonetPosterView(context: Context, bridge: FoliaBridge) : FrameLay
         poster.retryLyrics()
     }
 
+    private fun captureStyleTransition(outgoingStyle: String) {
+        val snapW = (width / 2).coerceAtLeast(1)
+        val snapH = (height / 2).coerceAtLeast(1)
+        val bmp = try {
+            poster.getBitmap(snapW, snapH)
+        } catch (_: Exception) {
+            null
+        } ?: return
+        if (outgoingStyle == "monet") {
+            ticker?.takeIf { it.visibility == View.VISIBLE && it.alpha > 0.01f && it.width > 0 && it.height > 0 }?.let { view ->
+                val canvas = Canvas(bmp)
+                canvas.save()
+                canvas.scale(snapW.toFloat() / width.toFloat(), snapH.toFloat() / height.toFloat())
+                canvas.translate(view.left.toFloat() + view.translationX, view.top.toFloat() + view.translationY)
+                view.draw(canvas)
+                canvas.restore()
+            }
+        }
+        transitionSnapshot.animate().cancel()
+        val old = snapshotBitmap
+        snapshotBitmap = bmp
+        transitionSnapshot.setImageBitmap(bmp)
+        old?.takeIf { !it.isRecycled }?.recycle()
+        transitionSnapshot.bringToFront()
+        transitionSnapshot.alpha = 1f
+        transitionSnapshot.scaleX = 1f
+        transitionSnapshot.scaleY = 1f
+        transitionSnapshot.visibility = View.VISIBLE
+        transitionSnapshot.animate()
+            .alpha(0f)
+            .scaleX(1.03f)
+            .scaleY(1.03f)
+            .setStartDelay(48L)
+            .setDuration(360L)
+            .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
+            .withEndAction {
+                transitionSnapshot.visibility = View.GONE
+                transitionSnapshot.setImageDrawable(null)
+                snapshotBitmap?.takeIf { !it.isRecycled }?.recycle()
+                snapshotBitmap = null
+            }
+            .start()
+    }
+
     fun release() {
+        transitionSnapshot.animate().cancel()
+        transitionSnapshot.setImageDrawable(null)
+        snapshotBitmap?.takeIf { !it.isRecycled }?.recycle()
+        snapshotBitmap = null
         railClock.removeFrameCallback(railFrame)
         railAnimating = false
         resetTicker()

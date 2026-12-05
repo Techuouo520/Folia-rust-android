@@ -30,7 +30,7 @@ pub(crate) enum AudioFailure {
     Other(String),
 }
 
-type SourceReadiness = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
+pub(crate) type SourceReadiness = tokio::sync::watch::Receiver<Option<Result<(), String>>>;
 
 #[derive(Default)]
 struct PrefetchState {
@@ -159,6 +159,18 @@ pub(crate) struct OnlineHost {
 }
 
 impl OnlineHost {
+    pub(crate) fn omni(&self) -> Omni {
+        self.omni.clone()
+    }
+
+    pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
+    pub(crate) fn sources_ready(&self) -> SourceReadiness {
+        self.sources_ready.clone()
+    }
+
     pub(crate) fn start(cache: &Path, config: &Path, data: &Path) -> Result<Self, BridgeError> {
         let runtime =
             tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|error| {
@@ -1034,7 +1046,7 @@ fn current(state: &Mutex<State>, generation: u64) -> bool {
     state.lock().login_generation == generation
 }
 
-async fn await_sources(mut readiness: SourceReadiness) -> Result<(), String> {
+pub(crate) async fn await_sources(mut readiness: SourceReadiness) -> Result<(), String> {
     loop {
         let state = readiness.borrow().clone();
         if let Some(result) = state {

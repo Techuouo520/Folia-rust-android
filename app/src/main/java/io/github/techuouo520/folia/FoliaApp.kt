@@ -27,6 +27,10 @@ class FoliaApp : Application() {
 
     internal var renamingTrack by mutableStateOf<io.github.techuouo520.folia.bridge.LibraryTrack?>(null)
 
+    internal var downloadingTrack by mutableStateOf<io.github.techuouo520.folia.bridge.LibraryTrack?>(null)
+
+    internal var downloadVersion by mutableIntStateOf(0)
+
     internal fun selectHomeTab(tab: String) {
         if (homeTab != tab) {
             homeTab = tab

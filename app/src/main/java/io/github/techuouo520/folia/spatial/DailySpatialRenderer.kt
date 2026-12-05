@@ -813,8 +813,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
                 android.os.Trace.endSection()
             }
             lastMotionStep = now
-            sceneFloats!!.position(0)
-            sceneFloats.get(frame)
+            readActiveFrame(sceneFloats!!, frame)
             if (token != dataGeneration) {
                 main.post({ if (!closed && epoch == generation) listener!!.onFrameComplete(null, false) })
                 return
@@ -830,7 +829,7 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
             {
                 android.os.Trace.endSection()
             }
-            System.arraycopy(frame, 0, completedFrame, 0, frame.size)
+            copyActiveFrame(frame, completedFrame)
             // Retain the one-in-flight snapshot contract: captions never read a newer scene.
             main.post({ if (!closed && epoch == generation) listener!!.onFrameComplete(if (token == dataGeneration) completedFrame else null, swapped) })
             scheduleCoverFade()
@@ -840,6 +839,48 @@ internal class DailySpatialRenderer(context:Context?, private val displayDensity
             fail(failure)
         }
 
+    }
+
+    // Read only populated scene slices instead of copying the full 2048-slot buffer every frame.
+    private fun readActiveFrame(src: java.nio.FloatBuffer, dst: FloatArray) {
+        src.position(0)
+        src.get(dst, 0, DailySpatialProtocol.HEADER)
+        val count = dst[16].toInt().coerceIn(0, CAPACITY)
+        if (count > 0) {
+            src.position(DailySpatialProtocol.HEADER)
+            src.get(dst, DailySpatialProtocol.HEADER, count * DailySpatialProtocol.STRIDE)
+        }
+        val ahead = dst[22].toInt().coerceIn(0, DailySpatialProtocol.PREFETCH)
+        if (ahead > 0) {
+            val prefetchStart = DailySpatialProtocol.HEADER + CAPACITY * DailySpatialProtocol.STRIDE
+            src.position(prefetchStart)
+            src.get(dst, prefetchStart, ahead)
+        }
+        val tailHeaderLen = DailySpatialProtocol.RHINE_POSES - ACTION
+        src.position(ACTION)
+        src.get(dst, ACTION, tailHeaderLen)
+        if (count > 0) {
+            src.position(DailySpatialProtocol.RHINE_POSES)
+            src.get(dst, DailySpatialProtocol.RHINE_POSES, count * 16)
+        }
+    }
+
+    private fun copyActiveFrame(src: FloatArray, dst: FloatArray) {
+        System.arraycopy(src, 0, dst, 0, DailySpatialProtocol.HEADER)
+        val count = src[16].toInt().coerceIn(0, CAPACITY)
+        if (count > 0) {
+            System.arraycopy(src, DailySpatialProtocol.HEADER, dst, DailySpatialProtocol.HEADER, count * DailySpatialProtocol.STRIDE)
+        }
+        val ahead = src[22].toInt().coerceIn(0, DailySpatialProtocol.PREFETCH)
+        if (ahead > 0) {
+            val prefetchStart = DailySpatialProtocol.HEADER + CAPACITY * DailySpatialProtocol.STRIDE
+            System.arraycopy(src, prefetchStart, dst, prefetchStart, ahead)
+        }
+        val tailHeaderLen = DailySpatialProtocol.RHINE_POSES - ACTION
+        System.arraycopy(src, ACTION, dst, ACTION, tailHeaderLen)
+        if (count > 0) {
+            System.arraycopy(src, DailySpatialProtocol.RHINE_POSES, dst, DailySpatialProtocol.RHINE_POSES, count * 16)
+        }
     }
 
     private fun previewSlot(asset:CoverAsset?):Int {

@@ -17,6 +17,7 @@ struct LibraryInner {
     covers: HashMap<i64, bool>,
 }
 
+#[derive(Clone)]
 pub(crate) struct LibraryHost {
     inner: Arc<Mutex<LibraryInner>>,
     snapshot: Arc<Mutex<ScanSnapshot>>,
@@ -105,6 +106,17 @@ impl LibraryHost {
         guard.library.remove_folder(&folder).map_err(lib_err)?;
         tracing::info!(folder = %folder.display(), "music folder removed");
         Ok(())
+    }
+
+    pub(crate) fn upsert_downloaded_file(&self, path: &Path) -> Result<LibraryTrack, BridgeError> {
+        let mut guard = self.inner.lock();
+        if let Some(parent) = path.parent() {
+            let _ = guard.library.add_folder(parent);
+        }
+        let track = guard.library.upsert_file(path).map_err(lib_err)?;
+        let cover = has_cover(&track.path);
+        guard.covers.insert(track.id, cover);
+        to_track(&guard.covers, track)
     }
 
     pub(crate) fn start_scan(&self) -> Result<(), BridgeError> {

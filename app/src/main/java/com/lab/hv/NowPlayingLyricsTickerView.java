@@ -397,6 +397,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
    }
    private boolean manualScrollActive;
    private boolean manualScrollDragging;
+   private boolean manualTouchCaughtFling;
+   private boolean manualTouchMovedBeyondSlop;
    private boolean manualScrollFlinging;
    private boolean manualScrollNoBlur;
    private boolean manualScrollResumePending;
@@ -3553,6 +3555,8 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
          switch (event.getActionMasked()) {
             case 0:
                this.manualTouchDown = true;
+               this.manualTouchCaughtFling = this.manualScrollFlinging;
+               this.manualTouchMovedBeyondSlop = false;
                this.stopManualScrollFling();
                this.cancelScheduledManualScrollResume();
                this.manualDownX = event.getX();
@@ -3560,7 +3564,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                this.manualLastY = this.manualDownY;
                this.manualDownTrackY = this.trackContainer.getTranslationY();
                this.manualScrollDragging = false;
-               this.updateManualPressedSourceIndex(this.resolveSourceIndexAtLocalY(event.getY()), true);
+               this.updateManualPressedSourceIndex(this.manualTouchCaughtFling ? -1 : this.resolveSourceIndexAtLocalY(event.getY()), true);
                if (this.getParent() != null) {
                   this.getParent().requestDisallowInterceptTouchEvent(true);
                }
@@ -3572,7 +3576,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                   this.getParent().requestDisallowInterceptTouchEvent(false);
                }
 
-               boolean click = !this.manualScrollDragging && Math.abs(event.getX() - this.manualDownX) <= this.clickMoveCancelPx && Math.abs(event.getY() - this.manualDownY) <= this.clickMoveCancelPx && Math.abs(this.trackContainer.getTranslationY() - this.manualDownTrackY) < 0.5F;
+               boolean click = !this.manualScrollDragging && !this.manualTouchMovedBeyondSlop && !this.manualTouchCaughtFling && Math.abs(event.getX() - this.manualDownX) <= this.clickMoveCancelPx && Math.abs(event.getY() - this.manualDownY) <= this.clickMoveCancelPx && Math.abs(this.trackContainer.getTranslationY() - this.manualDownTrackY) < 0.5F;
                if (click) {
                   this.recycleManualVelocityTracker();
                   this.updateManualPressedSourceIndex(-1, true);
@@ -3586,7 +3590,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                float velocityY = this.resolveManualScrollVelocityY();
                this.recycleManualVelocityTracker();
                this.manualScrollDragging = false;
-               if (!this.startManualScrollFling(velocityY)) {
+               if (!this.startManualScrollFlingOrSpringBack(velocityY)) {
                   this.scheduleManualScrollResume();
                }
                return true;
@@ -3594,22 +3598,26 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                float y = event.getY();
                float dyFromDown = y - this.manualDownY;
                float dxFromDown = event.getX() - this.manualDownX;
+               if (!this.manualTouchMovedBeyondSlop && Math.hypot((double)dxFromDown, (double)dyFromDown) > (double)this.clickMoveCancelPx) {
+                  this.manualTouchMovedBeyondSlop = true;
+                  this.updateManualPressedSourceIndex(-1, true);
+               }
                boolean dragStarted = false;
-               if (!this.manualScrollDragging && Math.hypot((double)dxFromDown, (double)dyFromDown) > (double)this.touchSlopPx) {
+               if (!this.manualScrollDragging && Math.abs(dyFromDown) > (float)this.touchSlopPx && Math.abs(dyFromDown) >= Math.abs(dxFromDown) * 0.75F) {
                   this.manualScrollDragging = true;
                   dragStarted = true;
                   this.updateManualPressedSourceIndex(-1, true);
                   this.beginManualScrollPause();
                   this.manualLastY = y;
-               } else if (!this.manualScrollDragging) {
+               } else if (!this.manualScrollDragging && !this.manualTouchMovedBeyondSlop && !this.manualTouchCaughtFling) {
                   this.updateManualPressedSourceIndex(this.resolveSourceIndexAtLocalY(y), true);
                }
 
                if (this.manualScrollDragging) {
-                  float dy = dragStarted ? 0.0F : y - this.manualLastY;
+                  float dy = dragStarted ? dyFromDown - Math.signum(dyFromDown) * (float)this.touchSlopPx : y - this.manualLastY;
                   this.manualLastY = y;
                   if (Math.abs(dy) > 1.0E-4F) {
-                     this.trackContainer.setTranslationY(this.clampTrackTranslationY(this.trackContainer.getTranslationY() + dy));
+                     this.trackContainer.setTranslationY(this.applyManualDragTranslationY(this.trackContainer.getTranslationY(), dy));
                      this.refreshRowEdgeFadeState();
                      this.invalidate();
                   }
@@ -3625,7 +3633,9 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
                this.updateManualPressedSourceIndex(-1, true);
                this.recycleManualVelocityTracker();
                this.manualScrollDragging = false;
-               this.scheduleManualScrollResume();
+               if (!this.startManualScrollFlingOrSpringBack(0.0F)) {
+                  this.scheduleManualScrollResume();
+               }
                return true;
             default:
                return true;
@@ -3695,6 +3705,39 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
    }
 
+   private float applyManualDragTranslationY(float currentY, float dy) {
+      float minY = this.resolveMinTrackTranslationY();
+      float maxY = this.resolveMaxTrackTranslationY();
+      if (minY > maxY) {
+         float tmp = minY;
+         minY = maxY;
+         maxY = tmp;
+      }
+      boolean overscrolled = (currentY < minY && dy < 0.0F) || (currentY > maxY && dy > 0.0F);
+      float next = currentY + (overscrolled ? dy * 0.35F : dy);
+      float maxOver = this.dpF(72.0F);
+      return Math.max(minY - maxOver, Math.min(maxY + maxOver, next));
+   }
+
+   private boolean startManualScrollFlingOrSpringBack(float velocityY) {
+      int startY = Math.round(this.trackContainer.getTranslationY());
+      int minY = Math.round(this.resolveMinTrackTranslationY());
+      int maxY = Math.round(this.resolveMaxTrackTranslationY());
+      if (minY > maxY) {
+         int tmp = minY;
+         minY = maxY;
+         maxY = tmp;
+      }
+      if (startY < minY || startY > maxY) {
+         this.cancelScheduledManualScrollResume();
+         this.manualScrollFlinging = true;
+         this.manualScrollScroller.springBack(0, startY, 0, 0, minY, maxY);
+         this.postOnAnimation(this.manualScrollFlingRunnable);
+         return true;
+      }
+      return this.startManualScrollFling(velocityY);
+   }
+
    private boolean startManualScrollFling(float velocityY) {
       if (!this.manualScrollActive || Math.abs(velocityY) < (float)this.minFlingVelocityPx) {
          return false;
@@ -3726,7 +3769,7 @@ public class NowPlayingLyricsTickerView extends FrameLayout {
       }
 
       if (this.manualScrollScroller.computeScrollOffset()) {
-         this.trackContainer.setTranslationY(this.clampTrackTranslationY((float)this.manualScrollScroller.getCurrY()));
+         this.trackContainer.setTranslationY((float)this.manualScrollScroller.getCurrY());
          this.refreshRowEdgeFadeState();
          this.invalidate();
          this.postOnAnimation(this.manualScrollFlingRunnable);

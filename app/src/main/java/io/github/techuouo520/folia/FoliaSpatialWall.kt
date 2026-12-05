@@ -176,6 +176,14 @@ internal fun FoliaSpatialWall(bridge: FoliaBridge,items: List<WallItem>,shell: S
                         shell.tracks.getOrNull(target.index)?.let { FoliaApp.from(context).renamingTrack = it }
                     }
                 },
+                onDownload={ item ->
+                    val target = lookup.value[item.key]
+                    if (target?.kind == "song") {
+                        shell.tracks.getOrNull(target.index)?.let {
+                            requestOnlineTrackDownload(context, bridge, it)
+                        }
+                    }
+                },
             )
         }
     }

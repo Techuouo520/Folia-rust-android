@@ -36,6 +36,9 @@ struct Uniforms {
 @group(0) @binding(4) var field_tex: texture_2d<f32>;
 @group(0) @binding(5) var fog_near_tex: texture_2d<f32>;
 @group(0) @binding(6) var fog_far_tex: texture_2d<f32>;
+@group(0) @binding(7) var window_tex: texture_2d<f32>;
+@group(0) @binding(8) var scene_clear_tex: texture_2d<f32>;
+@group(0) @binding(9) var noise_tex: texture_2d<f32>;
 
 const HZ: f32 = 0.6;
 const ROAD: f32 = 0.7;
@@ -57,6 +60,11 @@ fn hash(p_in: vec2<f32>) -> f32 {
     let d = dot(p, p + vec2<f32>(45.32, 45.32));
     p = p + vec2<f32>(d, d);
     return fract(p.x * p.y);
+}
+
+@fragment
+fn fs_present(in: VsOut) -> @location(0) vec4<f32> {
+    return textureSample(window_tex, samp, in.uv);
 }
 
 fn h1(n_in: f32) -> f32 {
@@ -320,6 +328,24 @@ fn fs_fog_far(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_scene_clear(in: VsOut) -> @location(0) vec4<f32> {
+    let aspect = u.resolution.x / max(u.resolution.y, 1.0);
+    let sway = sin(u.time * 1.7) * 0.008 * u.sky0.w;
+    let q = vec2<f32>(in.uv.x * aspect, in.uv.y + sway);
+    return vec4<f32>(scene(q, 0.002), 1.0);
+}
+
+@fragment
+fn fs_noise(in: VsOut) -> @location(0) vec4<f32> {
+    let px = in.uv * u.resolution * u.scale;
+    let fine = vnoise(px / 6.0) * 0.6 + vnoise(px / 2.2) * 0.4;
+    let blotch = vnoise(px / 55.0 + vec2<f32>(3.1, 3.1));
+    let sparkle = smoothstep(0.78, 0.98, vnoise(px / 1.6));
+    let grain = hash(px);
+    return vec4<f32>(fine, blotch, sparkle, grain);
+}
+
+@fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let aspect = u.resolution.x / max(u.resolution.y, 1.0);
     // `sky0.w` is the bump slider. Without drum analysis the bus uses this idle sway, scaled by it.
@@ -335,22 +361,24 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let px = in.uv * u.resolution * u.scale;
     let css = in.uv * u.resolution;
     let m = textureSample(mask_tex, samp, in.uv).r;
-    let fine = vnoise(px / 6.0) * 0.6 + vnoise(px / 2.2) * 0.4;
-    let blotch = vnoise(px / 55.0 + vec2<f32>(3.1, 3.1));
-    let th = 0.3 + (fine - 0.5) * 0.22 * 0.6 + (blotch - 0.5) * 0.12;
+    let nz = textureSample(noise_tex, samp, in.uv);
+    let th = 0.3 + (nz.r - 0.5) * 0.22 * 0.6 + (nz.g - 0.5) * 0.12;
     var clear = smoothstep(th - 0.05, th + 0.06, m);
     var breath = 0.0;
-    let r1 = mat2x2(vec2<f32>(0.80, -0.60), vec2<f32>(0.60, 0.80)) * px;
-    let r2 = mat2x2(vec2<f32>(0.36, 0.93), vec2<f32>(-0.93, 0.36)) * px;
-    let bn = vnoise(r1 / 34.0 + vec2<f32>(7.0, 7.0)) * 0.55 + vnoise(r2 / 15.0 + vec2<f32>(2.3, 2.3)) * 0.3 + vnoise(px / 6.5) * 0.15;
+    var bth = -1.0;
     for (var i: i32 = 0; i < 8; i = i + 1) {
         let lobe = u.lobes[i];
-        if lobe.z <= 0.0 { continue; }
+        if lobe.z <= 0.0 { break; }
         let lq = (css - lobe.xy) / max(lobe.zw, vec2<f32>(1.0, 1.0));
         if dot(lq, lq) > 1.0 { continue; }
         let sd = u.lobe_sd[i / 2];
         let pair = select(sd.zw, sd.xy, (i & 1) == 0);
-        let bth = 0.3 + (bn - 0.5) * 0.5;
+        if bth < 0.0 {
+            let r1 = mat2x2(vec2<f32>(0.80, -0.60), vec2<f32>(0.60, 0.80)) * px;
+            let r2 = mat2x2(vec2<f32>(0.36, 0.93), vec2<f32>(-0.93, 0.36)) * px;
+            let bn = vnoise(r1 / 34.0 + vec2<f32>(7.0, 7.0)) * 0.55 + vnoise(r2 / 15.0 + vec2<f32>(2.3, 2.3)) * 0.3 + vnoise(px / 6.5) * 0.15;
+            bth = 0.3 + (bn - 0.5) * 0.5;
+        }
         breath = max(breath, smoothstep(bth - 0.2, bth + 0.25, pair.x) * pair.y * 0.7);
     }
     let dens = u.mist * (0.82 + 0.3 * vnoise(px / 380.0 + vec2<f32>(u.time * 0.015, u.time * 0.015))) * (0.9 + 0.2 * in.uv.y) + breath * 0.9;
@@ -358,17 +386,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let blur = textureSample(fog_near_tex, samp, uv).rgb;
     let glow = textureSample(fog_far_tex, samp, uv).rgb;
     var fog = blur * max(0.08, 1.0 - 0.45 * dens - 0.25 * breath) + glow * 0.9 * dens + haze * (0.2 * dens + 0.25 * breath);
-    fog = fog + vec3<f32>(hash(px) - 0.5) * 0.025;
+    fog = fog + vec3<f32>(nz.a - 0.5) * 0.025;
     let sd = q - u.spot_tgt;
     fog = fog + u.la.xyz * u.spot_i * exp(-dot(sd, sd) / (u.spot_r * u.spot_r * 2.2)) * (0.18 + 0.4 * dens);
-    fog = fog + vec3<f32>(smoothstep(0.78, 0.98, vnoise(px / 1.6)) * 0.05 * dens);
+    fog = fog + vec3<f32>(nz.b * 0.05 * dens);
     // Drops at wipe edges and raindrops clear a ring of fog; drops condensed on the fog sit only on the fog.
     let rd = textureSample(drop_tex, samp, in.uv);
     let fd = textureSample(field_tex, samp, in.uv) * (1.0 - clear);
     clear = max(clear, smoothstep(0.93, 1.0, rd.a));
     var col = fog;
     if clear > 0.001 {
-        let wiped = scene(q, 0.0012) * 1.05 + haze * 0.02 * dens;
+        let wiped = textureSampleLevel(scene_clear_tex, samp, uv, 0.0).rgb * 1.05 + haze * 0.02 * dens;
         let rim = clear * (1.0 - clear) * 4.0;
         col = mix(fog, wiped, clear) + vec3<f32>(rim, rim, rim) * haze * 0.16 * dens;
     }
@@ -377,7 +405,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if dmask > 0.001 {
         let nn = comp.rg - vec2<f32>(0.5, 0.5);
         let ruv = in.uv + vec2<f32>(-nn.x, nn.y) * (comp.b * 0.6 + 0.4);
-        var lens = scene(vec2<f32>(ruv.x * aspect, ruv.y), 0.006);
+        var lens = textureSampleLevel(scene_clear_tex, samp, ruv, 0.0).rgb;
         let normal = normalize(vec3<f32>(nn * 2.0, 1.0));
         let light_dir = normalize(vec3<f32>(-1.0, 1.0, 2.0));
         let lambert = clamp(dot(light_dir, normal), 0.0, 1.0);

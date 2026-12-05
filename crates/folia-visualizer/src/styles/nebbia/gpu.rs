@@ -1,10 +1,10 @@
-// The nebbia passes, as the original nebbiaGl.ts: wiped segments into a half-size R8 mask (max blend),
-// drop sprites into two drop textures, then the fullscreen window shader that composites them.
+// Wiped segments at CSS resolution, drop sprites, fog and the rain-window composite.
 // Pipelines live as long as the renderer; textures change with the size, instance buffers only grow.
 
 use bytemuck::{Pod, Zeroable};
 use iced_core::{Rectangle, Size};
 use iced_widget::shader::{self, Primitive as ShaderPrimitive};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use folia_core::Theme;
 
@@ -154,19 +154,35 @@ impl Instances {
 
 struct Targets {
     css: [u32; 2],
+    noise_size: [u32; 2],
     mask: wgpu::TextureView,
     drops: wgpu::TextureView,
     field: wgpu::TextureView,
+    field_dirty: AtomicBool,
     fog_near: wgpu::TextureView,
     fog_far: wgpu::TextureView,
+    scene_clear: wgpu::TextureView,
+    noise: wgpu::TextureView,
+    noise_dirty: AtomicBool,
+    bind: wgpu::BindGroup,
+}
+
+struct WindowImage {
+    size: [u32; 2],
+    view: wgpu::TextureView,
     bind: wgpu::BindGroup,
 }
 
 /// Every nebbia pass for one target format. The app draws through it; anything with a wgpu device can too.
 pub struct Renderer {
     window: wgpu::RenderPipeline,
+    present: wgpu::RenderPipeline,
+    present_layout: wgpu::BindGroupLayout,
+    window_image: Option<WindowImage>,
     fog_near: wgpu::RenderPipeline,
     fog_far: wgpu::RenderPipeline,
+    scene_clear: wgpu::RenderPipeline,
+    noise: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
     drop: wgpu::RenderPipeline,
     window_layout: wgpu::BindGroupLayout,
@@ -200,9 +216,12 @@ impl Renderer {
                 texture_entry(4),
                 texture_entry(5),
                 texture_entry(6),
+                texture_entry(8),
+                texture_entry(9),
             ],
         );
         let fog_layout = layout(device, &[uniform_entry(0)]);
+        let present_layout = layout(device, &[sampler_entry(2), texture_entry(7)]);
         let glass_layout = layout(device, &[uniform_entry(0), texture_entry(1), sampler_entry(2)]);
         let uniform = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("folia-nebbia-uniforms"),
@@ -263,6 +282,15 @@ impl Renderer {
                 wgpu::BlendState::REPLACE,
                 false,
             ),
+            present: Stage { device, layout: &present_layout, module: &window_module }.pipeline(
+                "vs",
+                "fs_present",
+                format,
+                wgpu::BlendState::REPLACE,
+                false,
+            ),
+            present_layout,
+            window_image: None,
             fog_near: fog.pipeline(
                 "vs",
                 "fs_fog_near",
@@ -274,6 +302,20 @@ impl Renderer {
                 "vs",
                 "fs_fog_far",
                 wgpu::TextureFormat::Rgba16Float,
+                wgpu::BlendState::REPLACE,
+                false,
+            ),
+            scene_clear: fog.pipeline(
+                "vs",
+                "fs_scene_clear",
+                wgpu::TextureFormat::Rgba16Float,
+                wgpu::BlendState::REPLACE,
+                false,
+            ),
+            noise: fog.pipeline(
+                "vs",
+                "fs_noise",
+                wgpu::TextureFormat::Rgba8Unorm,
                 wgpu::BlendState::REPLACE,
                 false,
             ),
@@ -299,20 +341,46 @@ impl Renderer {
 
     /// Uploads this frame. `bounds` is the drawing area in physical pixels, `scale` physical per CSS pixel.
     pub fn prepare(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, pass: &Pass, bounds: [f32; 4], scale: f32) {
-        let uniforms = Uniforms { scale, encode: if self.encode { 1.0 } else { 0.0 }, ..pass.uniforms };
+        // The mask is one texel per CSS pixel. Keep extra samples for its edge on dense displays.
+        let window_scale = scale.min(1.75);
+        let uniforms = Uniforms { scale: window_scale, encode: if self.encode { 1.0 } else { 0.0 }, ..pass.uniforms };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&uniforms));
         self.bounds = bounds;
         let [width, height] = uniforms.resolution;
+        if window_scale < scale {
+            let size = [width, height].map(|v| (v * window_scale).ceil().max(1.0) as u32);
+            if self.window_image.as_ref().is_none_or(|image| image.size != size) {
+                let view = target_view(device, size, self.format);
+                let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("folia-nebbia-present"),
+                    layout: &self.present_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                        wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&view) },
+                    ],
+                });
+                self.window_image = Some(WindowImage { size, view, bind });
+            }
+        } else {
+            self.window_image = None;
+        }
         let css = [width.round().max(1.0) as u32, height.round().max(1.0) as u32];
-        if self.targets.as_ref().is_none_or(|targets| targets.css != css) {
-            self.targets = Some(self.targets_for(device, css, mask_size(width, height)));
+        let noise_size = [width, height].map(|v| (v * window_scale).ceil().max(1.0) as u32);
+        if self.targets.as_ref().is_none_or(|targets| targets.css != css || targets.noise_size != noise_size) {
+            self.targets = Some(self.targets_for(device, css, mask_size(width, height), noise_size));
         }
         place::with_paint(|paint| {
             self.segments.write(device, queue, &paint.segments);
             self.drops.write(device, queue, &paint.drops);
         });
         let field = &mut self.field;
-        self.field_key = super::drops::field(width, height, self.field_key, |drops| field.write(device, queue, drops));
+        let key = super::drops::field(width, height, self.field_key, |drops| field.write(device, queue, drops));
+        if key != self.field_key {
+            self.field_key = key;
+            if let Some(targets) = &self.targets {
+                targets.field_dirty.store(true, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Draws the glass passes, offscreen fog layers, then the window into `target` within the prepared bounds.
@@ -320,9 +388,21 @@ impl Renderer {
         let Some(targets) = self.targets.as_ref() else { return };
         self.instanced(encoder, &targets.mask, &self.mask, &self.segments);
         self.instanced(encoder, &targets.drops, &self.drop, &self.drops);
-        self.instanced(encoder, &targets.field, &self.drop, &self.field);
-        self.fullscreen(encoder, &targets.fog_near, &self.fog_near);
-        self.fullscreen(encoder, &targets.fog_far, &self.fog_far);
+        if targets.field_dirty.swap(false, Ordering::Relaxed) {
+            self.instanced(encoder, &targets.field, &self.drop, &self.field);
+        }
+        if targets.noise_dirty.swap(false, Ordering::Relaxed) {
+            Self::fullscreen(encoder, &targets.noise, &self.noise, &self.fog_bind);
+        }
+        Self::fullscreen(encoder, &targets.fog_near, &self.fog_near, &self.fog_bind);
+        Self::fullscreen(encoder, &targets.fog_far, &self.fog_far, &self.fog_bind);
+        Self::fullscreen(encoder, &targets.scene_clear, &self.scene_clear, &self.fog_bind);
+        let (pipeline, bind) = if let Some(image) = &self.window_image {
+            Self::fullscreen(encoder, &image.view, &self.window, &targets.bind);
+            (&self.present, &image.bind)
+        } else {
+            (&self.window, &targets.bind)
+        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("folia-nebbia-window"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -338,8 +418,8 @@ impl Renderer {
         let [x, y, w, h] = self.bounds;
         pass.set_viewport(x, y, w, h, 0.0, 1.0);
         pass.set_scissor_rect(clip[0], clip[1], clip[2], clip[3]);
-        pass.set_pipeline(&self.window);
-        pass.set_bind_group(0, &targets.bind, &[]);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -403,13 +483,21 @@ impl Renderer {
         pass.draw(0..4, 0..items.count);
     }
 
-    fn fullscreen(&self, encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, pipeline: &wgpu::RenderPipeline) {
+    fn fullscreen(
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        pipeline: &wgpu::RenderPipeline,
+        bind: &wgpu::BindGroup,
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("folia-nebbia-fog"),
+            label: Some("folia-nebbia-offscreen"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
                 depth_slice: None,
             })],
             depth_stencil_attachment: None,
@@ -417,18 +505,21 @@ impl Renderer {
             occlusion_query_set: None,
         });
         pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &self.fog_bind, &[]);
+        pass.set_bind_group(0, bind, &[]);
         pass.draw(0..3, 0..1);
     }
 
-    fn targets_for(&self, device: &wgpu::Device, css: [u32; 2], mask: [u32; 2]) -> Targets {
+    fn targets_for(&self, device: &wgpu::Device, css: [u32; 2], mask: [u32; 2], noise_size: [u32; 2]) -> Targets {
         let mask = target_view(device, mask, wgpu::TextureFormat::R8Unorm);
         let drops = target_view(device, css, wgpu::TextureFormat::Rgba8Unorm);
         let field = target_view(device, css, wgpu::TextureFormat::Rgba8Unorm);
-        let near_size = [css[0].div_ceil(2).max(1), css[1].div_ceil(2).max(1)];
-        let far_size = [css[0].div_ceil(4).max(1), css[1].div_ceil(4).max(1)];
+        let near_size = css.map(|size| size.div_ceil(4));
+        let far_size = css.map(|size| size.div_ceil(8));
+        let clear_size = css.map(|size| (size * 3).div_ceil(4).max(1));
         let fog_near = target_view(device, near_size, wgpu::TextureFormat::Rgba16Float);
         let fog_far = target_view(device, far_size, wgpu::TextureFormat::Rgba16Float);
+        let scene_clear = target_view(device, clear_size, wgpu::TextureFormat::Rgba16Float);
+        let noise = target_view(device, noise_size, wgpu::TextureFormat::Rgba8Unorm);
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("folia-nebbia-window"),
             layout: &self.window_layout,
@@ -440,9 +531,24 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&field) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fog_near) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fog_far) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&scene_clear) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&noise) },
             ],
         });
-        Targets { css, mask, drops, field, fog_near, fog_far, bind }
+        Targets {
+            css,
+            noise_size,
+            mask,
+            drops,
+            field,
+            field_dirty: AtomicBool::new(true),
+            fog_near,
+            fog_far,
+            scene_clear,
+            noise,
+            noise_dirty: AtomicBool::new(true),
+            bind,
+        }
     }
 }
 

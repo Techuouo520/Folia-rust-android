@@ -246,6 +246,36 @@ internal fun AppCornerWindows(bridge: FoliaBridge,playerInFront: Boolean,player:
                 app.libraryRevision++
             },
         )
+        DownloadQualityDialog(
+            track = app.downloadingTrack,
+            bridge = bridge,
+            frost = frost,
+            dark = dark,
+            onDismiss = { app.downloadingTrack = null },
+            onStarted = {
+                app.downloadingTrack = null
+                app.downloadVersion++
+            },
+        )
+        LaunchedEffect(app.downloadVersion) {
+            var completedCount = -1
+            while (true) {
+                val list = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { bridge.downloadTasks() }.getOrDefault(emptyList())
+                }
+                val done = list.count { it.phase == io.github.techuouo520.folia.bridge.DownloadPhase.COMPLETED }
+                if (completedCount >= 0 && done > completedCount) {
+                    app.libraryRevision++
+                }
+                completedCount = done
+                val active = list.any {
+                    it.phase == io.github.techuouo520.folia.bridge.DownloadPhase.QUEUED ||
+                        it.phase == io.github.techuouo520.folia.bridge.DownloadPhase.DOWNLOADING
+                }
+                if (!active) break
+                kotlinx.coroutines.delay(900L)
+            }
+        }
       }
     }
 }

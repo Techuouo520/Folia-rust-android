@@ -91,6 +91,7 @@ fun SpatialMap(
     isFavorite: (SpatialItem) -> Boolean, onFavorite: (SpatialItem) -> Unit,
     onDislike: (SpatialItem) -> Unit, modifier: Modifier = Modifier,
     onRename: ((SpatialItem) -> Unit)? = null,
+    onDownload: ((SpatialItem) -> Unit)? = null,
     bottomInset: Dp = 0.dp,
     onFramePresented: () -> Unit = {},
     initialStyle: Int = 2,
@@ -119,7 +120,7 @@ fun SpatialMap(
     var readySignalled by remember { mutableStateOf(false) }
     val context=LocalContext.current
     val hdrEnabled=FoliaApp.from(context).displaySettings.hdrEnabled
-    val callbacks=rememberUpdatedState(MapActions(onPlay,onToggle,onNext,isFavorite,onFavorite,onDislike,onPreload,onRename))
+    val callbacks=rememberUpdatedState(MapActions(onPlay,onToggle,onNext,isFavorite,onFavorite,onDislike,onPreload,onRename,onDownload))
     val controller=remember { MapController(context,source,initialStyle,sceneActive,if(chrome) DailySpatialCovers.INITIAL_PREVIEWS else 48) { callbacks.value } }
     val gripGate = LocalGripGate.current
     SideEffect { controller.gripGate = gripGate }
@@ -329,7 +330,7 @@ fun SpatialMap(
 }
 
 private data class MapActions(val play: (SpatialItem)->Unit,val toggle: ()->Unit,val next: (SpatialItem)->Unit,
-    val favorite: (SpatialItem)->Boolean,val toggleFavorite: (SpatialItem)->Unit,val dislike: (SpatialItem)->Unit,val preload: (SpatialItem)->Unit,val rename: ((SpatialItem)->Unit)?)
+    val favorite: (SpatialItem)->Boolean,val toggleFavorite: (SpatialItem)->Unit,val dislike: (SpatialItem)->Unit,val preload: (SpatialItem)->Unit,val rename: ((SpatialItem)->Unit)?,val download: ((SpatialItem)->Unit)?)
 
 private class MapController(context: Context,source: (String)->ByteArray?,initialStyle: Int,initiallyVisible: Boolean,private val previewLimit: Int,val actions: ()->MapActions) : AutoCloseable {
     val density=context.resources.displayMetrics.density
@@ -837,7 +838,8 @@ private fun MapActionsOverlay(controller: MapController,frame: FloatArray,items:
         val o=A+96+i*4;val alpha=frame[A+116+i]
         val canLyrics = i == 3 && !item.collection && frame[A+4] == frame[A+22] && frame[A+5].toInt() == controller.playingIndex
         val canRename = i == 3 && !item.collection && SpatialCoverSource.isLocal(item.coverUrl) && controller.actions().rename != null
-        val slots = 1 + (if (canRename) 1 else 0) + (if (canLyrics) 1 else 0)
+        val canDownload = i == 3 && !item.collection && !SpatialCoverSource.isLocal(item.coverUrl) && controller.actions().download != null
+        val slots = 1 + (if (canRename) 1 else 0) + (if (canDownload) 1 else 0) + (if (canLyrics) 1 else 0)
         val w = if (slots > 1) (frame[o+2] - 6f * (slots - 1)) / slots else frame[o+2]
         val tileEnabled = alpha>.6f&&frame[A+3]==1f&&frame[A+26]<.5f
         if (canRename && alpha>.005f) SpatialActionTile(5,"重命名",false,false,material,
@@ -847,6 +849,14 @@ private fun MapActionsOverlay(controller: MapController,frame: FloatArray,items:
                 .graphicsLayer {this.alpha=alpha.coerceIn(0f,1f)}) {
                 controller.command(16)
                 controller.actions().rename?.invoke(item)
+            }
+        if (canDownload && alpha>.005f) SpatialActionTile(6,"下载",false,false,material,
+            enabled=tileEnabled,
+            modifier=Modifier.offset((frame[o]+w+6f).dp,frame[o+1].dp)
+                .size(w.coerceAtLeast(1f).dp,frame[o+3].coerceAtLeast(1f).dp)
+                .graphicsLayer {this.alpha=alpha.coerceIn(0f,1f)}) {
+                controller.command(16)
+                controller.actions().download?.invoke(item)
             }
         if (canLyrics && alpha>.005f) SpatialActionTile(4,"歌词",false,false,material,
             enabled=tileEnabled,
@@ -959,6 +969,7 @@ private fun DrawScope.drawCardLabels(frame: FloatArray,items: List<SpatialItem>,
             val owner=frame[A+27]>.5f && n==frame[A+23].toInt()
             if((rhine||onlyOwner)&&!owner || backgroundOnly&&owner) continue
             val w=frame[o+12]*density;val h=frame[o+13]*density
+            if(!owner && (w<18*density||h<10*density)) continue
             if(w<8*density||h<8*density) continue
             val x=frame[o+10]*density;val y=frame[o+11]*density
             if(!owner && (x+w<0f || x>size.width || y+h<0f || y>size.height)) continue
@@ -970,7 +981,8 @@ private fun DrawScope.drawCardLabels(frame: FloatArray,items: List<SpatialItem>,
             val metrics=DailySpatialProtocol.MAP_CAPTIONS+n*16
             val layoutW=(if(rhine) frame[RH+15] else frame[metrics]).coerceAtLeast(16f)*density
             val layoutH=(if(rhine) frame[RH+16] else frame[metrics+1]).coerceAtLeast(16f)*density
-            val fitRatio=(256f/maxOf(layoutW,layoutH,1f)).coerceAtMost(1f)
+            val maxSide=if(count>220) 192f else 256f
+            val fitRatio=(maxSide/maxOf(layoutW,layoutH,1f)).coerceAtMost(1f)
             val textWidth=kotlin.math.round(layoutW*fitRatio).toInt().coerceAtLeast(1)
             val textHeight=kotlin.math.round(layoutH*fitRatio).toInt().coerceAtLeast(1)
             val cell=frame[o+7].toInt()
@@ -1024,7 +1036,7 @@ private class CaptionLayout(val item: SpatialItem,val width: Int,val height: Int
 
 /** Byte-bounded rasterized label cache so scrolling draws GPU textured quads instead of thrashing Skia's glyph atlas. */
 private class CaptionCache : AutoCloseable {
-    val entries=object: android.util.LruCache<Int,CaptionLayout>(24 * 1024 * 1024) {
+    val entries=object: android.util.LruCache<Int,CaptionLayout>(48 * 1024 * 1024) {
         override fun sizeOf(key: Int, value: CaptionLayout): Int = value.bitmap.allocationByteCount.coerceAtLeast(1)
     }
     private val titlePaint=android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.SUBPIXEL_TEXT_FLAG).apply {

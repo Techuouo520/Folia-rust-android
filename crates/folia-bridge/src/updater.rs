@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -20,6 +21,9 @@ pub const GITHUB_MANIFEST_URL: &str =
 
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(15);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+const DOWNLOAD_THREADS: u64 = 4;
+const MIN_RANGE_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024;
+const CHUNK_RETRIES: usize = 2;
 const MAX_MANIFEST_BYTES: usize = 256 * 1024;
 const MAX_SIG_BYTES: usize = 1024;
 
@@ -617,27 +621,204 @@ pub fn finalize_package(downloaded_part: &Path, final_apk: &Path, source_url: &s
     Ok(())
 }
 
-async fn download_apk(
-    version: &str,
+async fn probe_range_support(client: &reqwest::Client, url: &str) -> Option<u64> {
+    let resp = client.head(url).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let accepts_bytes = resp
+        .headers()
+        .get(reqwest::header::ACCEPT_RANGES)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("bytes"));
+    if !accepts_bytes {
+        return None;
+    }
+    let total = resp.content_length()?;
+    (total >= MIN_RANGE_DOWNLOAD_BYTES).then_some(total)
+}
+
+async fn download_chunk_with_retry(
+    client: reqwest::Client,
+    url: String,
+    start: u64,
+    end: u64,
+    chunk_path: PathBuf,
+    counter: Arc<AtomicU64>,
+) -> Result<(), String> {
+    let expected_len = end - start + 1;
+    let mut written: u64 = 0;
+    let mut file = std::fs::File::create(&chunk_path).map_err(|err| format!("无法创建分片文件: {err}"))?;
+    let mut attempts = 0usize;
+    while written < expected_len {
+        let range_header = format!("bytes={}-{end}", start + written);
+        let send_res = client.get(&url).header(reqwest::header::RANGE, range_header).send().await;
+        let mut resp = match send_res {
+            Ok(resp) if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT => resp,
+            Ok(resp) => {
+                if attempts < CHUNK_RETRIES {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                return Err(format!("分片下载失败 (HTTP {})", resp.status().as_u16()));
+            }
+            Err(err) => {
+                if attempts < CHUNK_RETRIES {
+                    attempts += 1;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+                return Err(format!("分片下载失败: {err}"));
+            }
+        };
+        let mut stream_err = None;
+        while let Some(chunk_res) = resp.chunk().await.transpose() {
+            match chunk_res {
+                Ok(chunk) => {
+                    let remaining = (expected_len - written) as usize;
+                    let take = chunk.len().min(remaining);
+                    if take > 0 {
+                        file.write_all(&chunk[..take]).map_err(|err| format!("写入分片失败: {err}"))?;
+                        written += take as u64;
+                        counter.fetch_add(take as u64, Ordering::Relaxed);
+                    }
+                    if written >= expected_len {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    stream_err = Some(err);
+                    break;
+                }
+            }
+        }
+        if let Some(err) = stream_err {
+            if attempts < CHUNK_RETRIES {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            return Err(format!("下载中断: {err}"));
+        }
+        if written < expected_len {
+            if attempts < CHUNK_RETRIES {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                continue;
+            }
+            return Err("分片下载未完整结束".to_owned());
+        }
+    }
+    Ok(())
+}
+
+async fn download_parallel_ranges(
+    client: &reqwest::Client,
     url: &str,
-    expected_sha256: &str,
+    total: u64,
+    part_path: &Path,
+    on_progress: &mut impl FnMut(u64, u64, u64),
+) -> Result<String, String> {
+    let chunk_size = total.div_ceil(DOWNLOAD_THREADS);
+    let counter = Arc::new(AtomicU64::new(0));
+    let mut chunk_paths = Vec::with_capacity(DOWNLOAD_THREADS as usize);
+    let mut handles = Vec::with_capacity(DOWNLOAD_THREADS as usize);
+    for idx in 0..DOWNLOAD_THREADS {
+        let start = idx * chunk_size;
+        if start >= total {
+            break;
+        }
+        let end = (start + chunk_size - 1).min(total - 1);
+        let chunk_path = part_path.with_extension(format!("part.{idx}"));
+        chunk_paths.push(chunk_path.clone());
+        let handle = tokio::spawn(download_chunk_with_retry(
+            client.clone(),
+            url.to_owned(),
+            start,
+            end,
+            chunk_path,
+            Arc::clone(&counter),
+        ));
+        handles.push(handle);
+    }
+
+    let mut last_bytes: u64 = 0;
+    let mut window_start = Instant::now();
+    let mut speed_bps: u64 = 0;
+    on_progress(0, total, 0);
+    while !handles.iter().all(tokio::task::JoinHandle::is_finished) {
+        tokio::time::sleep(Duration::from_millis(110)).await;
+        let now_bytes = counter.load(Ordering::Relaxed);
+        let elapsed = window_start.elapsed();
+        let delta = now_bytes.saturating_sub(last_bytes);
+        if elapsed >= Duration::from_millis(100) {
+            let instant_bps = (delta as f64 / elapsed.as_secs_f64()) as u64;
+            speed_bps = if speed_bps == 0 { instant_bps } else { (speed_bps * 3 + instant_bps) / 4 };
+            on_progress(now_bytes.min(total), total, speed_bps);
+            last_bytes = now_bytes;
+            window_start = Instant::now();
+        }
+    }
+
+    let mut first_err: Option<String> = None;
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+            Err(err) => {
+                if first_err.is_none() {
+                    first_err = Some(format!("下载任务异常: {err}"));
+                }
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        for path in &chunk_paths {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(err);
+    }
+    on_progress(total, total, speed_bps);
+
+    // Merge chunks sequentially into part_path while hashing SHA-256.
+    let mut out = std::fs::File::create(part_path).map_err(|err| format!("无法创建安装包文件: {err}"))?;
+    let mut hasher = Context::new(&SHA256);
+    let mut buf = vec![0u8; 64 * 1024];
+    for path in &chunk_paths {
+        let mut reader = std::fs::File::open(path).map_err(|err| format!("读取分片失败: {err}"))?;
+        loop {
+            let n = reader.read(&mut buf).map_err(|err| format!("读取分片失败: {err}"))?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(|err| format!("合并安装包失败: {err}"))?;
+            hasher.update(&buf[..n]);
+        }
+        drop(reader);
+        let _ = std::fs::remove_file(path);
+    }
+    drop(out);
+    Ok(hex_lower(hasher.finish().as_ref()))
+}
+
+async fn download_single_stream(
+    client: &reqwest::Client,
+    url: &str,
     expected_size: u64,
-    current_version: &str,
-    cache_dir: &Path,
-    mut on_progress: impl FnMut(u64, u64, u64),
-) -> Result<PathBuf, String> {
-    check_https_url(url)?;
-    let dir = cache_dir.join("updates");
-    std::fs::create_dir_all(&dir).map_err(|err| format!("无法创建更新缓存目录: {err}"))?;
-    let final_path = apk_final_path(cache_dir, version);
-    let part_path = apk_part_path(cache_dir, version);
-    let client = build_http_client(DOWNLOAD_TIMEOUT, current_version)?;
+    part_path: &Path,
+    on_progress: &mut impl FnMut(u64, u64, u64),
+) -> Result<String, String> {
     let mut resp = client.get(url).send().await.map_err(|err| format!("下载失败: {err}"))?;
     if !resp.status().is_success() {
         return Err(format!("下载失败 (HTTP {})", resp.status().as_u16()));
     }
     let total = resp.content_length().unwrap_or(expected_size);
-    let mut file = std::fs::File::create(&part_path).map_err(|err| format!("无法创建安装包文件: {err}"))?;
+    let mut file = std::fs::File::create(part_path).map_err(|err| format!("无法创建安装包文件: {err}"))?;
     let mut hasher = Context::new(&SHA256);
     let mut downloaded: u64 = 0;
     let mut window_bytes: u64 = 0;
@@ -647,7 +828,7 @@ async fn download_apk(
     while let Some(chunk) = resp.chunk().await.map_err(|err| format!("下载中断: {err}"))? {
         if let Err(err) = file.write_all(&chunk) {
             drop(file);
-            let _ = std::fs::remove_file(&part_path);
+            let _ = std::fs::remove_file(part_path);
             return Err(format!("写入安装包失败: {err}"));
         }
         hasher.update(&chunk);
@@ -665,7 +846,36 @@ async fn download_apk(
     }
     on_progress(downloaded, total, speed_bps);
     drop(file);
-    let actual = hex_lower(hasher.finish().as_ref());
+    Ok(hex_lower(hasher.finish().as_ref()))
+}
+
+async fn download_apk(
+    version: &str,
+    url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    current_version: &str,
+    cache_dir: &Path,
+    mut on_progress: impl FnMut(u64, u64, u64),
+) -> Result<PathBuf, String> {
+    check_https_url(url)?;
+    let dir = cache_dir.join("updates");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("无法创建更新缓存目录: {err}"))?;
+    let final_path = apk_final_path(cache_dir, version);
+    let part_path = apk_part_path(cache_dir, version);
+    let client = build_http_client(DOWNLOAD_TIMEOUT, current_version)?;
+    let actual = if let Some(total) = probe_range_support(&client, url).await {
+        tracing::info!(threads = DOWNLOAD_THREADS, total, "updater using parallel range download");
+        match download_parallel_ranges(&client, url, total, &part_path, &mut on_progress).await {
+            Ok(hash) => hash,
+            Err(err) => {
+                tracing::warn!(%err, "parallel range download failed, falling back to single stream");
+                download_single_stream(&client, url, expected_size, &part_path, &mut on_progress).await?
+            }
+        }
+    } else {
+        download_single_stream(&client, url, expected_size, &part_path, &mut on_progress).await?
+    };
     if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
         let _ = std::fs::remove_file(&part_path);
         return Err("安装包 SHA-256 校验失败，已自动删除损坏文件".to_owned());

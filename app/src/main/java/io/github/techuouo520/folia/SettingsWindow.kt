@@ -66,6 +66,8 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
     BackHandler(menu!=null){menu=null}
     var quality by remember {mutableStateOf(bridge.audioQuality())}
     val qualities=remember {listOf("standard" to "标准","high" to "高品质","ultra" to "超高品质","lossless" to "无损","hires" to "Hi-Res")}
+    var downloadQuality by remember {mutableStateOf(DownloadPreferences.defaultQuality(app))}
+    val downloadQualities=remember {DownloadPreferences.settingsQualityOptions}
     var language by remember {mutableStateOf(bridge.languagePreference())}
     val languages=remember {listOf("system" to "跟随系统","zh-CN" to "简体中文","zh-TW" to "繁體中文","en" to "English","in" to "Bahasa Indonesia","vi" to "Tiếng Việt")}
     val ink=sceneInk(dark)
@@ -102,12 +104,20 @@ private fun SettingsBody(bridge: FoliaBridge,dark: Boolean,interactive: Boolean)
                         start="0",end="30",
                     ) {settings.update(settings.value.copy(strength=it*30f))}
                 }
-                "playback" -> WindowGroup(null,dark) {
-                    SettingsDropdown("在线播放音质",quality,qualities,dark,menu=="quality"&&interactive,
-                        onOpen={menu="quality"},onDismiss={menu=null}) {id->
-                        if(id!=quality) {bridge.setAudioQuality(id);quality=id}
-                        menu=null
+                "playback" -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    WindowGroup(null,dark) {
+                        SettingsDropdown("在线播放音质",quality,qualities,dark,menu=="quality"&&interactive,
+                            onOpen={menu="quality"},onDismiss={menu=null}) {id->
+                            if(id!=quality) {bridge.setAudioQuality(id);quality=id}
+                            menu=null
+                        }
+                        SettingsDropdown("默认下载音质",downloadQuality,downloadQualities,dark,menu=="dl_quality"&&interactive,
+                            onOpen={menu="dl_quality"},onDismiss={menu=null}) {id->
+                            if(id!=downloadQuality) {DownloadPreferences.setDefaultQuality(app,id);downloadQuality=id}
+                            menu=null
+                        }
                     }
+                    DownloadManagerCard(bridge = bridge, dark = dark, active = interactive)
                 }
                 "appearance" -> WindowGroup(null,dark) {
                     SettingsToggle("HDR",null,app.displaySettings.hdrEnabled,dark,app.displaySettings::setHdr)
